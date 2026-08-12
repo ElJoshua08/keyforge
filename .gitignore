@@ -1,0 +1,6 @@
+/target
+
+# Release workflow scratch, in case it is ever run locally.
+/dist
+/staging
+/release-notes.md

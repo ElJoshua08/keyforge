@@ -1,0 +1,86 @@
+# Continuous integration.
+#
+# This runs on `windows-latest` with the **MSVC** toolchain, which is the
+# toolchain release binaries are built with. Local development happens on
+# `x86_64-pc-windows-gnu` (see README), so CI is the only place the shipping
+# build is ever exercised — that is the point of it, not an incidental detail.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt, clippy, test (msvc)
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Select the MSVC toolchain
+        run: |
+          rustup update --no-self-update stable
+          rustup default stable-x86_64-pc-windows-msvc
+          rustup component add clippy rustfmt
+          rustc --version --verbose
+          cargo --version
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
+      # The RSA keygen test is `#[ignore]`d because it is unusably slow in a
+      # debug build. It is selected here by exact name rather than with a blanket
+      # `--ignored`, because the *other* ignored test drives the real system
+      # clipboard and has no business doing that on a shared runner.
+      - name: RSA keypair generation (release, ignored test)
+        run: >
+          cargo test --release --locked --lib
+          keygen::keypair::tests::rsa_is_valid_openssh_at_every_size
+          -- --ignored --exact
+
+      # Proves the artifact that actually ships links and runs, without needing
+      # to cut a release to find out.
+      - name: Build the release binary
+        run: cargo build --release --locked
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $keys = ".\target\release\keys.exe"
+
+          function Invoke-Keys {
+            param([string[]]$Arguments, [switch]$Quiet)
+            # Generated values go to null on purpose: a secrets tool should not
+            # print secrets into a public CI log, even throwaway ones.
+            if ($Quiet) { & $keys @Arguments | Out-Null } else { & $keys @Arguments }
+            if ($LASTEXITCODE -ne 0) {
+              throw "keys $($Arguments -join ' ') exited $LASTEXITCODE"
+            }
+          }
+
+          Invoke-Keys @('--version')
+          Invoke-Keys @('where')
+          Invoke-Keys @('new', 'random', '--len', '32', '--alphabet', 'base64url') -Quiet
+          Invoke-Keys @('new', 'password', '--len', '20', '--strict') -Quiet
+          Invoke-Keys @('new', 'passphrase', '--words', '6') -Quiet
+          Invoke-Keys @('new', 'id', '--kind', 'uuid-v7') -Quiet
+          Invoke-Keys @('new', 'keypair', '--algo', 'ed25519') -Quiet
+          Write-Host "smoke test passed"

@@ -1,0 +1,30 @@
+{
+    "version": "0.1.0",
+    "description": "Generate and manage secrets locally, sealed with Windows DPAPI.",
+    "homepage": "https://github.com/ElJoshua08/keyforge",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/ElJoshua08/keyforge/releases/download/v0.1.0/keyforge-0.1.0-x86_64-pc-windows-msvc.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+    },
+    "bin": "keys.exe",
+    "checkver": {
+        "github": "https://github.com/ElJoshua08/keyforge"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/ElJoshua08/keyforge/releases/download/v$version/keyforge-$version-x86_64-pc-windows-msvc.zip"
+            }
+        },
+        "hash": {
+            "url": "https://github.com/ElJoshua08/keyforge/releases/download/v$version/SHA256SUMS.txt"
+        }
+    },
+    "notes": [
+        "Secrets are sealed with Windows DPAPI under your login. Any process running as you can read the vault; see the threat model in the README.",
+        "Run `keys` with no arguments for the interactive interface."
+    ]
+}

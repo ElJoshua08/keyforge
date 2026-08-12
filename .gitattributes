@@ -1,0 +1,9 @@
+# Keep line endings LF everywhere, in the repository and in the working copy.
+#
+# Not cosmetic: the winget job runs on Linux, the release workflow generates
+# markdown and a `sha256sum`-format checksum file that get read on both, and
+# OpenSSH refuses private keys containing carriage returns — so LF is the format
+# this project is correct in.
+* text=auto eol=lf
+
+Cargo.lock linguist-generated=true

@@ -1,0 +1,66 @@
+[package]
+name = "keyforge"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Generate and manage secrets locally, sealed with Windows DPAPI"
+license = "MIT"
+repository = "https://github.com/ElJoshua08/keyforge"
+homepage = "https://github.com/ElJoshua08/keyforge"
+readme = "README.md"
+keywords = ["password", "secrets", "generator", "tui", "windows"]
+categories = ["command-line-utilities", "cryptography"]
+
+# The crate is `keyforge`; the thing you type is `keys`.
+[[bin]]
+name = "keys"
+path = "src/main.rs"
+
+[dependencies]
+age = "0.12.1"
+anyhow = "1.0.104"
+arboard = "3.6.1"
+clap = { version = "4.6.6", features = ["derive"] }
+crossterm = "0.29.0"
+data-encoding = "2.11.1"
+directories = "6.0.0"
+eff-wordlist = "1.0.3"
+getrandom = "0.4.3"
+nucleo-matcher = "0.3.1"
+rand_core = "0.6"
+ratatui = "0.30.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+ssh-key = { version = "0.6.7", features = ["ed25519", "rsa", "alloc", "rand_core"] }
+tempfile = "3.27.0"
+thiserror = "2.0.20"
+time = { version = "0.3.55", features = ["formatting", "macros"] }
+ulid = "3.0.0"
+uuid = { version = "1.24.0", features = ["serde"] }
+windows = { version = "0.62.2", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }
+zeroize = "1.9.0"
+
+[dev-dependencies]
+criterion = "0.8.2"
+
+[[bench]]
+name = "vault"
+harness = false
+
+[profile.release]
+# Whole-program optimization in a single codegen unit. Costs compile time, buys
+# a measurably faster binary and a smaller one — this is a tool that runs for a
+# few milliseconds at a time, so startup and throughput are the whole experience.
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+strip = true
+# Unwind rather than abort: ratatui's panic hook restores the terminal on the way
+# out, and aborting would leave the shell in raw mode with no echo.
+panic = "unwind"
+
+# RSA keygen is unusably slow with unoptimized dependencies, which makes the
+# ignored keypair tests painful. This keeps debug builds of *our* code fast to
+# compile while the crypto crates stay optimized.
+[profile.dev.package."*"]
+opt-level = 2

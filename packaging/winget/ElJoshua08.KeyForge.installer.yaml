@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+
+PackageIdentifier: ElJoshua08.KeyForge
+PackageVersion: 0.1.0
+
+# A zip wrapping a portable exe, rather than a bare portable exe, for one
+# concrete reason: `PortableCommandAlias` is only valid inside
+# `NestedInstallerFiles`. A bare portable takes its command name from the asset
+# filename, which would make the command
+# `keyforge-0.1.0-x86_64-pc-windows-msvc`. The archive lets the asset keep a
+# descriptive name while the command stays `keys`.
+#
+# Either way nothing is "installed": winget unpacks under
+# %LOCALAPPDATA%\Microsoft\WinGet\Packages\ and symlinks into its Links
+# directory, which is already on PATH.
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: keys.exe
+    PortableCommandAlias: keys
+
+MinimumOSVersion: 10.0.17763.0
+Commands:
+  - keys
+
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/ElJoshua08/keyforge/releases/download/v0.1.0/keyforge-0.1.0-x86_64-pc-windows-msvc.zip
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+
+ManifestType: installer
+ManifestVersion: 1.6.0

@@ -1,0 +1,37 @@
+# Submit a new version to the winget community repository.
+#
+# This is INERT until three one-time prerequisites are done by hand — see
+# packaging/winget/README.md. In particular the very first version of a package
+# must be submitted manually; this action only publishes *updates* to a package
+# that already exists in winget-pkgs.
+#
+# Until then it will fail on the missing WINGET_TOKEN secret, which is a loud and
+# harmless failure on a release that has already been published successfully.
+
+name: winget
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to submit (e.g. v0.1.0)"
+        required: true
+
+jobs:
+  publish:
+    name: winget-pkgs pull request
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: vedantmgoyal9/winget-releaser@4ffc7888bffd451b357355dc214d43bb9f23917e # v2
+        with:
+          identifier: ElJoshua08.KeyForge
+          # Only the archive is an installer. The bare keys.exe and
+          # SHA256SUMS.txt are also release assets and must not be picked up.
+          installers-regex: '\.zip$'
+          release-tag: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+          # Classic PAT with `public_repo` scope. Fine-grained tokens are not
+          # supported by this action.
+          token: ${{ secrets.WINGET_TOKEN }}

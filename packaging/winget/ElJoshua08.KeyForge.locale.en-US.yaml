@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: ElJoshua08.KeyForge
+PackageVersion: 0.1.0
+PackageLocale: en-US
+
+Publisher: Joshua
+PublisherUrl: https://github.com/ElJoshua08
+PublisherSupportUrl: https://github.com/ElJoshua08/keyforge/issues
+
+PackageName: keyforge
+PackageUrl: https://github.com/ElJoshua08/keyforge
+Moniker: keyforge
+
+License: MIT
+LicenseUrl: https://github.com/ElJoshua08/keyforge/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Joshua
+CopyrightUrl: https://github.com/ElJoshua08/keyforge/blob/main/LICENSE
+
+ShortDescription: Generate and manage secrets locally, sealed with Windows DPAPI.
+Description: |-
+  keyforge generates cryptographically strong secrets and keeps them in a
+  DPAPI-sealed local vault you can search. It ships as one binary with no runtime
+  and makes no network calls.
+
+  It generates random strings and API keys over a chosen alphabet, passwords with
+  character-class requirements, EFF diceware passphrases, structured identifiers
+  (UUIDv4, UUIDv7, ULID, nanoid, TOTP seeds), and keypairs (ed25519, RSA, and age
+  identities). Every value is drawn from the operating system CSPRNG by rejection
+  sampling rather than modulo, so no character is more likely than another, and
+  each generator reports the entropy it produced.
+
+  Saved secrets live in a vault sealed with Windows DPAPI under your login and are
+  found again with fuzzy search over names, tags, and kinds — never over the secret
+  material itself. Run `keys` with no arguments for the full-screen interface, or
+  use the subcommands for scripting.
+
+ReleaseNotesUrl: https://github.com/ElJoshua08/keyforge/releases/tag/v0.1.0
+Documentations:
+  - DocumentLabel: README
+    DocumentUrl: https://github.com/ElJoshua08/keyforge#readme
+
+Tags:
+  - api-key
+  - cli
+  - dpapi
+  - generator
+  - keygen
+  - password
+  - passphrase
+  - secrets
+  - security
+  - ssh-key
+  - tui
+  - vault
+
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
