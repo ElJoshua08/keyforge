@@ -1,5 +1,8 @@
 # keyforge
 
+[![ci](https://github.com/ElJoshua08/keyforge/actions/workflows/ci.yml/badge.svg)](https://github.com/ElJoshua08/keyforge/actions/workflows/ci.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A local secret generator and manager for Windows. Generates cryptographically
 strong secrets, keeps them in a DPAPI-sealed vault, and finds them again with
 fuzzy search. One binary, no runtime, no network.
