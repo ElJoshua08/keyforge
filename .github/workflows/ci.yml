@@ -83,4 +83,30 @@ jobs:
           Invoke-Keys @('new', 'passphrase', '--words', '6') -Quiet
           Invoke-Keys @('new', 'id', '--kind', 'uuid-v7') -Quiet
           Invoke-Keys @('new', 'keypair', '--algo', 'ed25519') -Quiet
+
+          # A throwaway vault, so the runner's real one — if a future runner ever
+          # had one — is never touched. The store round-trips through DPAPI, so
+          # this also proves sealing works on a fresh machine profile.
+          $env:KEYFORGE_VAULT = Join-Path $env:RUNNER_TEMP 'smoke-vault.bin'
+
+          Invoke-Keys @('new', 'random', '--name', 'gen-key', '--prefix', 'sk_live_') -Quiet
+          Invoke-Keys @('rotate', 'gen-key', '--every', '90')
+          # A roll with no flags has to find the recipe stored on the entry. If
+          # that regressed, this is where it shows up.
+          Invoke-Keys @('roll', 'gen-key') -Quiet
+          Invoke-Keys @('prev', 'gen-key') -Quiet
+          Invoke-Keys @('ls')
+          Invoke-Keys @('ls', '--json') -Quiet
+          Invoke-Keys @('ls', '--due')
+
+          # `add` reads from stdin here; there is no flag that would take a value
+          # on the command line, and there should never be one.
+          'ghp_notarealtoken0123456789' | & $keys add gh-pat --stdin | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "keys add exited $LASTEXITCODE" }
+          Invoke-Keys @('ls', '--origin', 'external')
+
+          Invoke-Keys @('notifier', 'status')
+          Remove-Item $env:KEYFORGE_VAULT, "$($env:KEYFORGE_VAULT -replace '\.bin$', '.bak')" `
+            -ErrorAction SilentlyContinue
+
           Write-Host "smoke test passed"

@@ -6,4 +6,7 @@
 # this project is correct in.
 * text=auto eol=lf
 
+# Explicit, so `text=auto` above cannot guess wrong and corrupt the icon.
+*.ico binary
+
 Cargo.lock linguist-generated=true

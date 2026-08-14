@@ -8,6 +8,8 @@ mod detail;
 mod generate;
 pub mod keymap;
 mod list;
+mod rotate_form;
+mod secret_form;
 
 use std::time::{Duration, Instant};
 
@@ -26,6 +28,8 @@ use crate::search::{Hit, SearchIndex};
 use crate::vault::{Entry, Vault, VaultStore};
 
 use generate::GenForm;
+use rotate_form::RotateForm;
+use secret_form::SecretForm;
 
 /// How long a status line stays up before fading.
 const STATUS_TTL: Duration = Duration::from_secs(4);
@@ -44,15 +48,34 @@ enum Mode {
     Normal,
     Search,
     Generate,
+    /// Store a credential issued somewhere else.
+    Add,
+    /// Supply a replacement value for an entry that came from somewhere else.
+    Roll,
+    /// Read the value kept from before the last roll.
+    Previous,
+    /// Set or clear the rotation reminder.
+    Rotate,
     Confirm,
     Help,
 }
 
 /// What a pending confirmation would do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingAction {
+    Delete,
+    /// Discard the retained previous value.
+    Forget,
+    /// Regenerate from the stored recipe.
+    Roll,
+}
+
+/// What a pending confirmation would do, and to which entry.
 #[derive(Debug, Clone)]
 struct Pending {
     id: uuid::Uuid,
     name: String,
+    action: PendingAction,
 }
 
 pub struct App {
@@ -64,6 +87,8 @@ pub struct App {
     query: String,
     mode: Mode,
     form: GenForm,
+    secret_form: SecretForm,
+    rotate_form: RotateForm,
     pending: Option<Pending>,
     status: Option<(String, Instant)>,
     revealed_until: Option<Instant>,
@@ -100,6 +125,8 @@ impl App {
             query: String::new(),
             mode: Mode::Normal,
             form: GenForm::default(),
+            secret_form: SecretForm::adding(),
+            rotate_form: RotateForm::for_entry("", None),
             pending: None,
             status: None,
             revealed_until: None,
@@ -140,6 +167,11 @@ impl App {
             && Instant::now() >= until
         {
             self.revealed_until = None;
+            // A retired secret is on screen only while it is revealed, so the
+            // same timer that re-masks a current secret closes this overlay.
+            if self.mode == Mode::Previous {
+                self.mode = Mode::Normal;
+            }
         }
         if let Some((_, at)) = &self.clipboard
             && at.elapsed() > clip::CLEAR_AFTER
@@ -208,6 +240,9 @@ impl App {
             Mode::Normal => self.on_key_normal(key),
             Mode::Search => self.on_key_search(key),
             Mode::Generate => self.on_key_generate(key),
+            Mode::Add | Mode::Roll => self.on_key_secret_form(key),
+            Mode::Previous => self.on_key_previous(key),
+            Mode::Rotate => self.on_key_rotate(key),
             Mode::Confirm => self.on_key_confirm(key),
             Mode::Help => {
                 self.mode = Mode::Normal;
@@ -224,6 +259,13 @@ impl App {
                 self.form.reset();
                 self.mode = Mode::Generate;
             }
+            KeyCode::Char('a') => {
+                self.secret_form = SecretForm::adding();
+                self.mode = Mode::Add;
+            }
+            KeyCode::Char('R') => self.begin_roll(),
+            KeyCode::Char('p') => self.open_previous(),
+            KeyCode::Char('t') => self.begin_rotate(),
             KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
             KeyCode::Char('g') | KeyCode::Home => self.move_selection(isize::MIN / 2),
@@ -232,6 +274,50 @@ impl App {
             KeyCode::Enter | KeyCode::Char('c') => self.copy_secret(),
             KeyCode::Char('y') => self.copy_public(),
             KeyCode::Char('d') => self.begin_delete(),
+            _ => {}
+        }
+    }
+
+    fn on_key_secret_form(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => {
+                // Drops the typed secret with the form.
+                self.secret_form = SecretForm::adding();
+                self.mode = Mode::Normal;
+            }
+            KeyCode::Tab => self.secret_form.focus_next(),
+            KeyCode::BackTab => self.secret_form.focus_previous(),
+            KeyCode::Left => self.secret_form.adjust(-1),
+            KeyCode::Right => self.secret_form.adjust(1),
+            KeyCode::Backspace => self.secret_form.backspace(),
+            KeyCode::Char('u') if ctrl => self.secret_form.clear_focused(),
+            KeyCode::Enter => self.submit_secret_form(),
+            KeyCode::Char(c) if !ctrl => self.secret_form.push(c),
+            _ => {}
+        }
+    }
+
+    fn on_key_previous(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('p') | KeyCode::Char('q') => {
+                self.revealed_until = None;
+                self.mode = Mode::Normal;
+            }
+            KeyCode::Char('r') => self.toggle_reveal(),
+            KeyCode::Char('c') => self.copy_previous(),
+            KeyCode::Char('f') => self.begin_forget(),
+            _ => {}
+        }
+    }
+
+    fn on_key_rotate(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.mode = Mode::Normal,
+            KeyCode::Left => self.rotate_form.adjust(-1),
+            KeyCode::Right => self.rotate_form.adjust(1),
+            KeyCode::Char('0') => self.rotate_form.clear(),
+            KeyCode::Enter => self.save_rotation(),
             _ => {}
         }
     }
@@ -274,7 +360,7 @@ impl App {
 
     fn on_key_confirm(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') => self.confirm_delete(),
+            KeyCode::Char('y') | KeyCode::Char('Y') => self.confirm_pending(),
             _ => {
                 self.pending = None;
                 self.mode = Mode::Normal;
@@ -328,23 +414,228 @@ impl App {
     }
 
     fn begin_delete(&mut self) {
+        self.ask(PendingAction::Delete);
+    }
+
+    fn begin_forget(&mut self) {
+        if self.selected().is_some_and(|e| e.previous.is_some()) {
+            self.ask(PendingAction::Forget);
+        }
+    }
+
+    /// Shift-R. Regenerating opens a confirmation rather than acting straight
+    /// away — `r` right next to it is reveal, and a mistimed shift should not
+    /// silently replace a live credential. An external entry has no recipe to
+    /// regenerate from, so it goes to the paste form instead.
+    fn begin_roll(&mut self) {
+        let Some(entry) = self.selected() else { return };
+
+        if entry.origin == crate::vault::Origin::External {
+            self.secret_form = SecretForm::rolling(&entry.name, entry.kind);
+            self.mode = Mode::Roll;
+            return;
+        }
+
+        if let Err(e) = entry.recipe() {
+            self.status(format!("{e}"));
+            return;
+        }
+        self.ask(PendingAction::Roll);
+    }
+
+    fn ask(&mut self, action: PendingAction) {
         if let Some(entry) = self.selected() {
             self.pending = Some(Pending {
                 id: entry.id,
                 name: entry.name.clone(),
+                action,
             });
             self.mode = Mode::Confirm;
         }
     }
 
-    fn confirm_delete(&mut self) {
-        if let Some(pending) = self.pending.take() {
-            self.vault.remove(pending.id);
-            self.persist();
-            self.reload();
-            self.status(format!("deleted `{}`", pending.name));
-        }
+    fn confirm_pending(&mut self) {
         self.mode = Mode::Normal;
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+
+        match pending.action {
+            PendingAction::Delete => {
+                self.vault.remove(pending.id);
+                self.persist();
+                self.reload();
+                self.status(format!("deleted `{}`", pending.name));
+            }
+            PendingAction::Forget => {
+                if let Some(entry) = self.vault.by_id_mut(pending.id) {
+                    entry.forget_previous();
+                }
+                self.persist();
+                self.status(format!("forgot the previous value of `{}`", pending.name));
+            }
+            PendingAction::Roll => self.roll_generated(pending.id, &pending.name),
+        }
+    }
+
+    fn roll_generated(&mut self, id: uuid::Uuid, name: &str) {
+        // Cloned so the immutable borrow ends before `by_id_mut` below; the
+        // recipe is also not `Copy`, since an alphabet can be a custom string.
+        let spec = match self.vault.by_id(id).map(|e| e.recipe().cloned()) {
+            Some(Ok(spec)) => spec,
+            Some(Err(e)) => return self.status(format!("{e}")),
+            None => return,
+        };
+
+        let generated = match crate::keygen::generate(&mut self.rng, &spec) {
+            Ok(generated) => generated,
+            Err(e) => return self.status(format!("could not generate: {e}")),
+        };
+
+        let Some(entry) = self.vault.by_id_mut(id) else {
+            return;
+        };
+        if let Err(e) = entry.roll_to_generated(&generated, true) {
+            return self.status(format!("{e}"));
+        }
+
+        self.persist();
+        self.reload();
+        self.select(id);
+        self.status(format!("rolled `{name}` — press p for the previous value"));
+    }
+
+    fn submit_secret_form(&mut self) {
+        let secret = match self.secret_form.submit() {
+            Ok(secret) => zeroize::Zeroizing::new(secret.to_string()),
+            Err(e) => return self.status(e.message()),
+        };
+
+        let id = match self.mode {
+            Mode::Roll => {
+                let Some(id) = self.selected().map(|e| e.id) else {
+                    return;
+                };
+                let Some(entry) = self.vault.by_id_mut(id) else {
+                    return;
+                };
+                if let Err(e) = entry.roll_to_external(secret.as_str(), None, true) {
+                    return self.status(format!("{e}"));
+                }
+                id
+            }
+            _ => {
+                let name = self.secret_form.name.trim().to_string();
+                let entry = match Entry::from_external(
+                    &mut self.rng,
+                    name,
+                    self.secret_form.kind(),
+                    secret.as_str(),
+                    None,
+                ) {
+                    Ok(entry) => entry,
+                    Err(e) => return self.status(format!("{e}")),
+                };
+                let id = entry.id;
+                if let Err(e) = self.vault.add(entry) {
+                    return self.status(format!("{e}"));
+                }
+                id
+            }
+        };
+
+        let rolled = self.mode == Mode::Roll;
+        let name = self
+            .vault
+            .by_id(id)
+            .map(|e| e.name.clone())
+            .unwrap_or_default();
+
+        self.persist();
+        self.reload();
+        self.select(id);
+
+        // Drops the typed secret and its confirmation.
+        self.secret_form = SecretForm::adding();
+        self.mode = Mode::Normal;
+        self.status(if rolled {
+            format!("rolled `{name}` — press p for the previous value")
+        } else {
+            format!("stored `{name}`")
+        });
+    }
+
+    fn open_previous(&mut self) {
+        let Some(entry) = self.selected() else { return };
+        if entry.previous.is_none() {
+            self.status("this key has no previous value");
+            return;
+        }
+        // Reuses the reveal timer, so a retired secret gets the same
+        // walk-away protection as a current one and `tick` closes the overlay
+        // when it expires.
+        self.revealed_until = None;
+        self.mode = Mode::Previous;
+    }
+
+    fn copy_previous(&mut self) {
+        let Some(entry) = self.selected() else { return };
+        let Some(previous) = &entry.previous else {
+            return;
+        };
+        let name = entry.name.clone();
+        let value = Zeroizing::new(previous.secret.expose().to_string());
+
+        match clip::copy(value.as_str()) {
+            Ok(()) => {
+                // Scheduled for clearing like any other secret — a retired value
+                // is still live somewhere until the user has finished cutting
+                // over, so it must not sit on the clipboard indefinitely.
+                self.clipboard = Some((value, Instant::now()));
+                self.status(format!(
+                    "copied the previous value of `{name}` — clears in {}s",
+                    clip::CLEAR_AFTER.as_secs()
+                ));
+            }
+            Err(e) => self.status(format!("clipboard unavailable: {e}")),
+        }
+    }
+
+    fn begin_rotate(&mut self) {
+        if let Some(entry) = self.selected() {
+            self.rotate_form = RotateForm::for_entry(&entry.name, entry.rotate_every_days);
+            self.mode = Mode::Rotate;
+        }
+    }
+
+    fn save_rotation(&mut self) {
+        let Some(id) = self.selected().map(|e| e.id) else {
+            self.mode = Mode::Normal;
+            return;
+        };
+        let days = self.rotate_form.days();
+        let label = self.rotate_form.label();
+
+        if let Some(entry) = self.vault.by_id_mut(id) {
+            // Deliberately does not touch `rotated_at`: changing when to be
+            // reminded is not the same as changing the value.
+            entry.rotate_every_days = days;
+        }
+        self.persist();
+        self.mode = Mode::Normal;
+        self.status(format!("`{}` — {label}", self.rotate_form.name));
+    }
+
+    /// Moves the cursor to a given entry, if it is in the current results.
+    fn select(&mut self, id: uuid::Uuid) {
+        if let Some(position) = self.hits.iter().position(|hit| {
+            self.vault
+                .entries
+                .get(hit.index)
+                .is_some_and(|entry| entry.id == id)
+        }) {
+            self.list_state.select(Some(position));
+        }
     }
 
     fn submit_form(&mut self) {
@@ -379,16 +670,8 @@ impl App {
 
         self.persist();
         self.reload();
-
         // Land on the key that was just made, so it can be copied immediately.
-        if let Some(position) = self.hits.iter().position(|hit| {
-            self.vault
-                .entries
-                .get(hit.index)
-                .is_some_and(|entry| entry.id == id)
-        }) {
-            self.list_state.select(Some(position));
-        }
+        self.select(id);
 
         self.mode = Mode::Normal;
         self.status(format!("created `{name}`"));
@@ -418,11 +701,17 @@ impl App {
         detail::draw(frame, right, self);
         self.draw_footer(frame, footer);
 
+        // Written out rather than caught by a `_ =>` arm, so a mode added later
+        // without an overlay fails to compile instead of silently drawing
+        // nothing. Same reasoning in `draw_footer`.
         match self.mode {
             Mode::Generate => self.draw_form(frame, frame.area()),
+            Mode::Add | Mode::Roll => self.draw_secret_form(frame, frame.area()),
+            Mode::Previous => self.draw_previous(frame, frame.area()),
+            Mode::Rotate => self.draw_rotate(frame, frame.area()),
             Mode::Confirm => self.draw_confirm(frame, frame.area()),
             Mode::Help => self.draw_help(frame, frame.area()),
-            _ => {}
+            Mode::Normal | Mode::Search => {}
         }
     }
 
@@ -461,8 +750,12 @@ impl App {
         let bindings = match self.mode {
             Mode::Search => keymap::SEARCH,
             Mode::Generate => keymap::GENERATE,
+            Mode::Add => keymap::ADD,
+            Mode::Roll => keymap::ROLL,
+            Mode::Previous => keymap::PREVIOUS,
+            Mode::Rotate => keymap::ROTATE,
             Mode::Confirm => keymap::CONFIRM,
-            _ => keymap::NORMAL,
+            Mode::Normal | Mode::Help => keymap::NORMAL,
         };
         frame.render_widget(
             Paragraph::new(keymap::footer(bindings)).style(Style::default().fg(DIM)),
@@ -519,15 +812,161 @@ impl App {
         );
     }
 
-    fn draw_confirm(&self, frame: &mut Frame, area: Rect) {
-        let Some(pending) = &self.pending else { return };
-        let popup = centered(area, 48, 6);
+    fn draw_secret_form(&self, frame: &mut Frame, area: Rect) {
+        let popup = centered(area, 52, 11);
+        frame.render_widget(Clear, popup);
+
+        let mut lines = vec![Line::styled(
+            if self.mode == Mode::Roll {
+                "Paste the replacement issued to you."
+            } else {
+                "Store a credential issued somewhere else."
+            },
+            Style::default().fg(DIM),
+        )];
+        lines.push(Line::from(""));
+
+        for (label, value, focused) in self.secret_form.rows() {
+            let marker = if focused { "▸ " } else { "  " };
+            let style = if focused {
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            lines.push(Line::from(vec![
+                Span::styled(format!("{marker}{label:<8}"), Style::default().fg(DIM)),
+                Span::styled(value, style),
+                Span::styled(if focused { "▌" } else { "" }, Style::default().fg(ACCENT)),
+            ]));
+        }
+
+        lines.push(Line::from(""));
+        lines.push(Line::styled(
+            "nothing is echoed, not even the length",
+            Style::default().fg(DIM),
+        ));
+
+        let title = if self.mode == Mode::Roll {
+            " roll — paste "
+        } else {
+            " add existing key "
+        };
+        frame.render_widget(
+            Paragraph::new(lines).block(Block::bordered().title(title)),
+            popup,
+        );
+    }
+
+    fn draw_previous(&self, frame: &mut Frame, area: Rect) {
+        let Some(entry) = self.selected() else { return };
+        let Some(previous) = &entry.previous else {
+            return;
+        };
+        let popup = centered(area, 64, 10);
+        frame.render_widget(Clear, popup);
+
+        let mut lines = vec![
+            Line::styled(
+                entry.name.clone(),
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Line::styled(
+                format!("retired {}", crate::vault::format_date(previous.retired_at)),
+                Style::default().fg(DIM),
+            ),
+            Line::from(""),
+        ];
+
+        if self.revealed() {
+            lines.push(Line::styled(
+                previous.secret.expose().to_string(),
+                Style::default().add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            lines.push(Line::from(vec![
+                Span::raw(previous.secret.masked()),
+                Span::styled("   press r to reveal", Style::default().fg(DIM)),
+            ]));
+        }
+
+        if let Some(public) = &previous.public {
+            lines.push(Line::from(""));
+            lines.push(Line::styled("public", Style::default().fg(DIM)));
+            lines.push(Line::raw(public.clone()));
+        }
+
+        lines.push(Line::from(""));
+        lines.push(Line::styled(
+            "keep this only until the old credential is revoked",
+            Style::default().fg(DIM),
+        ));
+
+        frame.render_widget(
+            Paragraph::new(lines)
+                .block(Block::bordered().title(" previous value "))
+                .wrap(Wrap { trim: false }),
+            popup,
+        );
+    }
+
+    fn draw_rotate(&self, frame: &mut Frame, area: Rect) {
+        let popup = centered(area, 48, 8);
         frame.render_widget(Clear, popup);
 
         let lines = vec![
+            Line::styled(
+                format!("Remind me to rotate `{}`", self.rotate_form.name),
+                Style::default().fg(DIM),
+            ),
             Line::from(""),
-            Line::from(format!("Delete `{}`?", pending.name)),
-            Line::styled("This cannot be undone.", Style::default().fg(Color::Red)),
+            Line::from(vec![
+                Span::styled("  ◂  ", Style::default().fg(DIM)),
+                Span::styled(
+                    self.rotate_form.label(),
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("  ▸", Style::default().fg(DIM)),
+            ]),
+            Line::from(""),
+            Line::styled(
+                "counted from when the value was last set",
+                Style::default().fg(DIM),
+            ),
+        ];
+
+        frame.render_widget(
+            Paragraph::new(lines).block(Block::bordered().title(" rotate every ")),
+            popup,
+        );
+    }
+
+    fn draw_confirm(&self, frame: &mut Frame, area: Rect) {
+        let Some(pending) = &self.pending else { return };
+        let popup = centered(area, 52, 6);
+        frame.render_widget(Clear, popup);
+
+        let (question, caveat, tone) = match pending.action {
+            PendingAction::Delete => (
+                format!("Delete `{}`?", pending.name),
+                "This cannot be undone.",
+                Color::Red,
+            ),
+            PendingAction::Forget => (
+                format!("Forget the previous value of `{}`?", pending.name),
+                "This cannot be undone.",
+                Color::Red,
+            ),
+            PendingAction::Roll => (
+                format!("Roll `{}`?", pending.name),
+                "The current value is kept — press p to read it.",
+                DIM,
+            ),
+        };
+
+        let lines = vec![
+            Line::from(""),
+            Line::from(question),
+            Line::styled(caveat, Style::default().fg(tone)),
         ];
         frame.render_widget(
             Paragraph::new(lines)
@@ -800,6 +1239,351 @@ mod tests {
         app.revealed_until = Some(Instant::now() - Duration::from_secs(1));
         app.tick();
         assert!(!app.revealed());
+    }
+
+    /// Types a value into the focused field of the secret form.
+    fn type_into(app: &mut App, value: &str) {
+        for c in value.chars() {
+            press(app, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn adding_an_external_secret_requires_a_matching_confirmation() {
+        let (_dir, mut app) = app_with(&[]);
+
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(app.mode, Mode::Add);
+
+        type_into(&mut app, "gh-pat");
+        press(&mut app, KeyCode::Tab); // kind
+        press(&mut app, KeyCode::Tab); // secret
+        type_into(&mut app, "ghp_secret");
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.mode, Mode::Add, "an unconfirmed secret was stored");
+        assert!(app.vault.is_empty());
+        assert!(app.status.as_ref().unwrap().0.contains("did not match"));
+
+        press(&mut app, KeyCode::Tab); // confirm
+        type_into(&mut app, "ghp_secret");
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.vault.len(), 1);
+        let entry = app.selected().unwrap();
+        assert_eq!(entry.name, "gh-pat");
+        assert_eq!(entry.origin, crate::vault::Origin::External);
+        assert_eq!(entry.secret.expose(), "ghp_secret");
+    }
+
+    #[test]
+    fn cancelling_the_add_form_keeps_nothing() {
+        let (_dir, mut app) = app_with(&[]);
+        press(&mut app, KeyCode::Char('a'));
+        type_into(&mut app, "half-typed");
+        press(&mut app, KeyCode::Esc);
+
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.vault.is_empty());
+        assert!(
+            app.secret_form.name.is_empty(),
+            "the form kept its contents"
+        );
+    }
+
+    #[test]
+    fn shift_r_opens_a_confirmation_rather_than_rolling_immediately() {
+        // `r` is reveal and sits right next to it. A mistimed shift must not
+        // silently replace a live credential.
+        let (_dir, mut app) = app_with(&["stripe-prod"]);
+        let before = app.selected().unwrap().secret.expose().to_string();
+
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(app.mode, Mode::Confirm);
+        assert_eq!(app.selected().unwrap().secret.expose(), before);
+
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(
+            app.selected().unwrap().secret.expose(),
+            before,
+            "cancelling still rolled"
+        );
+    }
+
+    #[test]
+    fn rolling_from_the_tui_keeps_the_selection_on_the_same_entry() {
+        let (_dir, mut app) = app_with(&["alpha", "beta", "gamma"]);
+        press(&mut app, KeyCode::Char('j')); // -> beta
+        let (id, before) = {
+            let entry = app.selected().unwrap();
+            (entry.id, entry.secret.expose().to_string())
+        };
+
+        press(&mut app, KeyCode::Char('R'));
+        press(&mut app, KeyCode::Char('y'));
+
+        assert_eq!(app.mode, Mode::Normal);
+        let entry = app.selected().unwrap();
+        assert_eq!(entry.id, id, "the cursor moved off the key that was rolled");
+        assert_eq!(entry.name, "beta");
+        assert_ne!(entry.secret.expose(), before);
+        assert_eq!(entry.previous.as_ref().unwrap().secret.expose(), before);
+        assert_eq!(app.vault.len(), 3, "a roll is not a create");
+    }
+
+    #[test]
+    fn rolling_an_external_entry_asks_for_the_replacement() {
+        // keyforge cannot reissue somebody else's credential, so this path goes
+        // to the paste form instead of a confirmation.
+        let (_dir, mut app) = app_with(&[]);
+        let mut rng = SecureRng::new().unwrap();
+        let entry = Entry::from_external(
+            &mut rng,
+            "gh-pat",
+            crate::keygen::KeyKind::Random,
+            "old",
+            None,
+        )
+        .unwrap();
+        app.vault.add(entry).unwrap();
+        app.reload();
+
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(app.mode, Mode::Roll);
+        assert!(app.secret_form.name_locked, "a roll must not rename");
+        assert!(app.secret_form.kind_locked);
+
+        type_into(&mut app, "new-value");
+        press(&mut app, KeyCode::Tab);
+        type_into(&mut app, "new-value");
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.mode, Mode::Normal);
+        let entry = app.selected().unwrap();
+        assert_eq!(entry.name, "gh-pat");
+        assert_eq!(entry.secret.expose(), "new-value");
+        assert_eq!(entry.previous.as_ref().unwrap().secret.expose(), "old");
+    }
+
+    #[test]
+    fn the_previous_overlay_never_opens_for_an_entry_without_one() {
+        let (_dir, mut app) = app_with(&["fresh"]);
+        press(&mut app, KeyCode::Char('p'));
+
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.status.as_ref().unwrap().0.contains("no previous value"));
+    }
+
+    #[test]
+    fn the_previous_overlay_opens_masked_and_closes_when_the_reveal_expires() {
+        let (_dir, mut app) = app_with(&["key"]);
+        press(&mut app, KeyCode::Char('R'));
+        press(&mut app, KeyCode::Char('y'));
+
+        press(&mut app, KeyCode::Char('p'));
+        assert_eq!(app.mode, Mode::Previous);
+        assert!(!app.revealed(), "a retired secret should not open revealed");
+
+        press(&mut app, KeyCode::Char('r'));
+        assert!(app.revealed());
+
+        // The same walk-away timer that re-masks a current secret takes the
+        // retired one off the screen entirely.
+        app.revealed_until = Some(Instant::now() - Duration::from_secs(1));
+        app.tick();
+        assert!(!app.revealed());
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn forgetting_the_previous_value_asks_first() {
+        let (_dir, mut app) = app_with(&["key"]);
+        press(&mut app, KeyCode::Char('R'));
+        press(&mut app, KeyCode::Char('y'));
+        let retired = app
+            .selected()
+            .unwrap()
+            .previous
+            .as_ref()
+            .unwrap()
+            .secret
+            .expose()
+            .to_string();
+
+        press(&mut app, KeyCode::Char('p'));
+        press(&mut app, KeyCode::Char('f'));
+        assert_eq!(app.mode, Mode::Confirm);
+
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(
+            app.selected()
+                .unwrap()
+                .previous
+                .as_ref()
+                .unwrap()
+                .secret
+                .expose(),
+            retired,
+            "cancelling still forgot it"
+        );
+
+        press(&mut app, KeyCode::Char('p'));
+        press(&mut app, KeyCode::Char('f'));
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.selected().unwrap().previous.is_none());
+    }
+
+    #[test]
+    fn the_rotate_picker_saves_and_clears_an_interval() {
+        let (_dir, mut app) = app_with(&["key"]);
+        assert!(app.selected().unwrap().rotate_every_days.is_none());
+
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.mode, Mode::Rotate);
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.selected().unwrap().rotate_every_days, Some(7));
+
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('0'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.selected().unwrap().rotate_every_days.is_none());
+    }
+
+    #[test]
+    fn a_rotation_interval_survives_a_reload_from_disk() {
+        let (dir, mut app) = app_with(&["key"]);
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Enter);
+
+        let reopened = VaultStore::at(dir.path().join("vault.bin")).load().unwrap();
+        assert_eq!(reopened.entries[0].rotate_every_days, Some(7));
+    }
+
+    #[test]
+    fn every_mode_is_reachable_and_leavable_with_escape() {
+        // The compile-time half of this is the exhaustive `match self.mode` in
+        // `draw` and `draw_footer`; this is the behavioural half.
+        let (_dir, mut app) = app_with(&["key"]);
+        press(&mut app, KeyCode::Char('R'));
+        press(&mut app, KeyCode::Char('y')); // give it a previous value
+
+        for (key, mode) in [
+            (KeyCode::Char('/'), Mode::Search),
+            (KeyCode::Char('n'), Mode::Generate),
+            (KeyCode::Char('a'), Mode::Add),
+            (KeyCode::Char('p'), Mode::Previous),
+            (KeyCode::Char('t'), Mode::Rotate),
+            (KeyCode::Char('d'), Mode::Confirm),
+        ] {
+            press(&mut app, key);
+            assert_eq!(app.mode, mode, "{key:?} did not open {mode:?}");
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.mode, Mode::Normal, "escape did not leave {mode:?}");
+        }
+        assert_eq!(app.vault.len(), 1, "a tour of the modes changed something");
+    }
+
+    /// Renders one frame at a given size and returns it as text.
+    ///
+    /// ratatui panics on an out-of-bounds write, so simply getting through
+    /// `draw` is most of what this asserts.
+    fn render(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn every_mode_draws_without_panicking_at_any_size() {
+        // No test called `draw` at all before this one — the mode machine was
+        // covered and the rendering was not. Every overlay is a fixed-size
+        // popup, and ratatui panics rather than clips when a widget is handed a
+        // rect larger than the screen.
+        let modes = [
+            KeyCode::Char('/'),
+            KeyCode::Char('n'),
+            KeyCode::Char('a'),
+            KeyCode::Char('p'),
+            KeyCode::Char('t'),
+            KeyCode::Char('d'),
+            KeyCode::Char('?'),
+        ];
+
+        // 6x2 is smaller than any popup and smaller than the header, body and
+        // footer the layout wants; 200x60 is a maximised window.
+        for (width, height) in [(6, 2), (20, 6), (80, 24), (200, 60)] {
+            let (_dir, mut app) = app_with(&["alpha", "beta"]);
+            press(&mut app, KeyCode::Char('R'));
+            press(&mut app, KeyCode::Char('y')); // give it a previous value
+
+            render(&mut app, width, height);
+            for key in modes {
+                press(&mut app, key);
+                render(&mut app, width, height);
+                press(&mut app, KeyCode::Esc);
+            }
+        }
+    }
+
+    #[test]
+    fn an_overdue_key_is_marked_in_the_list() {
+        let (_dir, mut app) = app_with(&["fine", "stale"]);
+        let id = app.vault.by_name("stale").unwrap().id;
+        {
+            let entry = app.vault.by_id_mut(id).unwrap();
+            entry.rotate_every_days = Some(30);
+            entry.created_at = crate::vault::unix_seconds() - 400 * 86_400;
+        }
+
+        let screen = render(&mut app, 60, 12);
+        let stale = screen
+            .lines()
+            .find(|line| line.contains("stale"))
+            .expect("the entry should be listed");
+        let fine = screen
+            .lines()
+            .find(|line| line.contains("fine"))
+            .expect("the entry should be listed");
+
+        assert!(stale.contains('!'), "overdue key not marked: {stale:?}");
+        assert!(
+            !fine.contains('!'),
+            "a key that is fine was marked: {fine:?}"
+        );
+    }
+
+    #[test]
+    fn the_detail_pane_never_renders_a_retired_secret() {
+        // The same promise `detail::lines` is tested for, asserted against what
+        // actually reaches the screen.
+        let (_dir, mut app) = app_with(&["key"]);
+        let before = app.selected().unwrap().secret.expose().to_string();
+        press(&mut app, KeyCode::Char('R'));
+        press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Char('r')); // reveal the current one
+
+        let screen = render(&mut app, 120, 30);
+        assert!(
+            !screen.contains(&before),
+            "a retired secret reached the screen"
+        );
+        assert!(screen.contains("previous"), "{screen}");
     }
 
     #[test]

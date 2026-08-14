@@ -30,7 +30,10 @@ use zeroize::{Zeroize, Zeroizing};
 /// an attacker who has the binary. What it does buy: a blob sealed by keyforge
 /// cannot be unsealed by some other DPAPI-using program on this account, and vice
 /// versa.
-const APP_ENTROPY: &[u8] = b"keyforge.vault.v1";
+/// It must never change. It is not a format version — it is the second half of
+/// the key. Changing it makes every vault already on disk undecryptable, with no
+/// way back. `the_magic_and_the_entropy_are_not_format_versions` pins it.
+pub(super) const APP_ENTROPY: &[u8] = b"keyforge.vault.v1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CryptoError {

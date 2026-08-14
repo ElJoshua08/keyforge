@@ -2,11 +2,17 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, Paragraph};
 
 use super::{ACCENT, App, DIM};
+use crate::vault::unix_seconds;
+
+/// Columns reserved for the overdue marker. Always present rather than
+/// conditional, so a key going overdue does not reflow the whole pane under the
+/// cursor.
+const MARKER_WIDTH: usize = 2;
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     let block = Block::bordered().title(" keys ");
@@ -27,17 +33,28 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 
     // The kind column is right-aligned into a fixed gutter so names stay
-    // scannable down the left edge regardless of how long the kind is.
+    // scannable down the left edge regardless of how long the kind is. Every
+    // width here saturates: a pane narrower than its own furniture must render
+    // something ugly rather than panic on an out-of-bounds write.
     let inner_width = area.width.saturating_sub(2) as usize;
     let kind_width = 10usize.min(inner_width / 3);
-    let name_width = inner_width.saturating_sub(kind_width + 2);
+    let name_width = inner_width
+        .saturating_sub(kind_width)
+        .saturating_sub(MARKER_WIDTH)
+        .saturating_sub(2);
 
+    let now = unix_seconds();
     let items: Vec<ListItem> = app
         .hits
         .iter()
         .filter_map(|hit| app.vault.entries.get(hit.index))
         .map(|entry| {
+            let overdue = entry.is_overdue_at(now);
             ListItem::new(Line::from(vec![
+                Span::styled(
+                    if overdue { "! " } else { "  " },
+                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                ),
                 Span::raw(truncate(&entry.name, name_width)),
                 Span::styled(
                     format!("{:>width$}", entry.kind.name(), width = kind_width + 1),

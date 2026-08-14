@@ -5,8 +5,11 @@
 # must be submitted manually; this action only publishes *updates* to a package
 # that already exists in winget-pkgs.
 #
-# Until then it will fail on the missing WINGET_TOKEN secret, which is a loud and
-# harmless failure on a release that has already been published successfully.
+# Until then the WINGET_PUBLISHED gate below keeps it skipped, because the
+# failure it would otherwise produce is *not* the obvious one: with the token in
+# place it gets far enough to complain about not finding the previous version's
+# manifest, which reads like a real bug rather than "there is nothing to update
+# yet".
 
 name: winget
 
@@ -24,13 +27,22 @@ jobs:
     name: winget-pkgs pull request
     runs-on: ubuntu-latest
 
+    # This action publishes *updates* only. Until v0.2.0 has been submitted by
+    # hand and merged into winget-pkgs there is nothing to update, so skip
+    # cleanly rather than fail confusingly. Once that PR merges:
+    #
+    #   gh variable set WINGET_PUBLISHED --body true --repo ElJoshua08/keyforge
+    if: vars.WINGET_PUBLISHED == 'true' || github.event_name == 'workflow_dispatch'
+
     steps:
       - uses: vedantmgoyal9/winget-releaser@4ffc7888bffd451b357355dc214d43bb9f23917e # v2
         with:
           identifier: ElJoshua08.KeyForge
-          # Only the archive is an installer. The bare keys.exe and
-          # SHA256SUMS.txt are also release assets and must not be picked up.
-          installers-regex: '\.zip$'
+          # The setup.exe is the installer; the zip is Scoop's, and the bare
+          # keys.exe and SHA256SUMS.txt are neither. A plain '\.exe$' would be a
+          # bug — it would match keys.exe too and emit two Installers entries
+          # for one architecture.
+          installers-regex: '-setup\.exe$'
           release-tag: ${{ github.event.inputs.tag || github.event.release.tag_name }}
           # Classic PAT with `public_repo` scope. Fine-grained tokens are not
           # supported by this action.

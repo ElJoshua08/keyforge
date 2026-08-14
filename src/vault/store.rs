@@ -288,9 +288,27 @@ mod tests {
     }
 
     #[test]
-    fn the_file_never_contains_plaintext() {
+    fn the_file_never_contains_either_generation_in_plaintext() {
         let (_dir, store) = store();
-        let vault = populated(1);
+        let mut vault = populated(1);
+
+        // Roll it, so the file carries a retired secret as well as a live one.
+        let mut rng = SecureRng::new().unwrap();
+        let generated = generate(
+            &mut rng,
+            &GenSpec::Random {
+                len: 32,
+                alphabet: Alphabet::Base64Url,
+                exclude_ambiguous: false,
+                prefix: None,
+            },
+        )
+        .unwrap();
+        let retired = vault.entries[0].secret.expose().to_string();
+        vault.entries[0]
+            .roll_to_generated(&generated, true)
+            .unwrap();
+
         let secret = vault.entries[0].secret.expose().to_string();
         let name = vault.entries[0].name.clone();
         store.save(&vault).unwrap();
@@ -298,8 +316,84 @@ mod tests {
         let raw = fs::read(store.path()).unwrap();
         let as_text = String::from_utf8_lossy(&raw);
         assert!(!as_text.contains(&secret), "secret readable on disk");
+        assert!(
+            !as_text.contains(&retired),
+            "retired secret readable on disk"
+        );
         assert!(!as_text.contains(&name), "even metadata is sealed");
         assert_eq!(&raw[..4], MAGIC);
+    }
+
+    #[test]
+    fn the_magic_and_the_entropy_are_not_format_versions() {
+        // `MAGIC` looks like a version and is not one — it marks the file *type*.
+        // Bumping it alongside `VAULT_VERSION` would turn every existing vault
+        // into "is not a keyforge vault" instead of "written by a newer
+        // keyforge", which is both the wrong error and a much worse experience.
+        assert_eq!(
+            MAGIC, b"KFV1",
+            "the magic is a file-type marker, not a version"
+        );
+        const { assert!(VAULT_VERSION >= 2, "this test outlived its usefulness") };
+
+        // And the DPAPI entropy is half the key. Changing it does not migrate
+        // anything; it makes every vault on disk permanently unreadable.
+        assert_eq!(super::super::crypto::APP_ENTROPY, b"keyforge.vault.v1");
+    }
+
+    #[test]
+    fn a_v1_vault_loads_with_the_new_fields_defaulted() {
+        // Hand-built in the shape a v0.1.0 keyforge wrote, then sealed and
+        // framed exactly as that version framed it. Every field v2 added must
+        // default to the answer that is *correct* for a v1 entry, not merely to
+        // something that parses.
+        let (_dir, store) = store();
+        let payload = r#"{"entries":[{
+            "id":"6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+            "name":"legacy","kind":"random","detail":"base64url · 32 chars",
+            "entropy_bits":192.0,"tags":["old"],"notes":"",
+            "secret":"vFq8pLm2XnR4tY6wZa1bCd3eFg5hJk7K",
+            "public":null,"created_at":1700000000,"updated_at":1700000000,
+            "last_used_at":null
+        }]}"#;
+
+        let sealed = DpapiBox.seal(payload.as_bytes()).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&sealed);
+        fs::write(store.path(), &bytes).unwrap();
+
+        let vault = store.load().expect("a v1 vault must still open");
+        let entry = &vault.entries[0];
+
+        assert_eq!(entry.name, "legacy");
+        assert_eq!(entry.secret.expose(), "vFq8pLm2XnR4tY6wZa1bCd3eFg5hJk7K");
+        assert_eq!(entry.tags, ["old"]);
+        // Every v1 entry really was generated, and its bit count really was
+        // measured — these defaults are the truth, not a fallback.
+        assert_eq!(entry.origin, crate::vault::Origin::Generated);
+        assert_eq!(
+            entry.entropy_confidence,
+            crate::keygen::entropy::Confidence::Measured
+        );
+        assert!(entry.spec.is_none(), "v1 did not record recipes");
+        assert!(entry.previous.is_none());
+        assert!(entry.rotate_every_days.is_none());
+        assert!(entry.rotated_at.is_none());
+        assert_eq!(entry.value_set_at(), entry.created_at);
+    }
+
+    #[test]
+    fn saving_upgrades_a_v1_file_to_the_current_version() {
+        let (_dir, store) = store();
+        store.save(&populated(1)).unwrap();
+
+        let raw = fs::read(store.path()).unwrap();
+        assert_eq!(
+            u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),
+            VAULT_VERSION
+        );
     }
 
     #[test]
