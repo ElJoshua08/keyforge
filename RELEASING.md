@@ -2,6 +2,11 @@
 
 Cutting a version is one push. Everything below the tag happens in CI.
 
+> **Shipping the very first release?** Use
+> [FIRST-RELEASE.md](FIRST-RELEASE.md) instead — a linear runbook for the
+> one-time steps that can never happen again, since winget will not accept an
+> automated update to a package that does not exist yet.
+
 ```powershell
 git tag v0.2.0
 git push origin v0.2.0
