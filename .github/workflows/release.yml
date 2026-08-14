@@ -111,7 +111,6 @@ jobs:
       # every asset exists — folding them in here would silently omit whatever
       # is produced afterwards.
       - name: Package
-        id: package
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.version }}"
@@ -128,8 +127,6 @@ jobs:
 
           # The bare exe as well, for anyone who just wants the binary.
           Copy-Item "$build\keys.exe" "dist\keys.exe"
-
-          "zip=$stem.zip" >> $env:GITHUB_OUTPUT
 
       - name: Build the installer
         id: installer
