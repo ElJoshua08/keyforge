@@ -253,7 +253,7 @@ if a vault ever grows to thousands of entries.
 ## Development
 
 ```powershell
-cargo test                                 # 207 tests, ~1s
+cargo test                                 # 210 tests, ~1s
 cargo test --release -- --ignored          # RSA keygen; also touches the clipboard
 cargo clippy --all-targets -- -D warnings
 cargo bench

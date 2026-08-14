@@ -1489,6 +1489,103 @@ mod tests {
         assert_eq!(app.vault.len(), 1, "a tour of the modes changed something");
     }
 
+    /// Renders one frame at a given size and returns it as text.
+    ///
+    /// ratatui panics on an out-of-bounds write, so simply getting through
+    /// `draw` is most of what this asserts.
+    fn render(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn every_mode_draws_without_panicking_at_any_size() {
+        // No test called `draw` at all before this one — the mode machine was
+        // covered and the rendering was not. Every overlay is a fixed-size
+        // popup, and ratatui panics rather than clips when a widget is handed a
+        // rect larger than the screen.
+        let modes = [
+            KeyCode::Char('/'),
+            KeyCode::Char('n'),
+            KeyCode::Char('a'),
+            KeyCode::Char('p'),
+            KeyCode::Char('t'),
+            KeyCode::Char('d'),
+            KeyCode::Char('?'),
+        ];
+
+        // 6x2 is smaller than any popup and smaller than the header, body and
+        // footer the layout wants; 200x60 is a maximised window.
+        for (width, height) in [(6, 2), (20, 6), (80, 24), (200, 60)] {
+            let (_dir, mut app) = app_with(&["alpha", "beta"]);
+            press(&mut app, KeyCode::Char('R'));
+            press(&mut app, KeyCode::Char('y')); // give it a previous value
+
+            render(&mut app, width, height);
+            for key in modes {
+                press(&mut app, key);
+                render(&mut app, width, height);
+                press(&mut app, KeyCode::Esc);
+            }
+        }
+    }
+
+    #[test]
+    fn an_overdue_key_is_marked_in_the_list() {
+        let (_dir, mut app) = app_with(&["fine", "stale"]);
+        let id = app.vault.by_name("stale").unwrap().id;
+        {
+            let entry = app.vault.by_id_mut(id).unwrap();
+            entry.rotate_every_days = Some(30);
+            entry.created_at = crate::vault::unix_seconds() - 400 * 86_400;
+        }
+
+        let screen = render(&mut app, 60, 12);
+        let stale = screen
+            .lines()
+            .find(|line| line.contains("stale"))
+            .expect("the entry should be listed");
+        let fine = screen
+            .lines()
+            .find(|line| line.contains("fine"))
+            .expect("the entry should be listed");
+
+        assert!(stale.contains('!'), "overdue key not marked: {stale:?}");
+        assert!(
+            !fine.contains('!'),
+            "a key that is fine was marked: {fine:?}"
+        );
+    }
+
+    #[test]
+    fn the_detail_pane_never_renders_a_retired_secret() {
+        // The same promise `detail::lines` is tested for, asserted against what
+        // actually reaches the screen.
+        let (_dir, mut app) = app_with(&["key"]);
+        let before = app.selected().unwrap().secret.expose().to_string();
+        press(&mut app, KeyCode::Char('R'));
+        press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Char('r')); // reveal the current one
+
+        let screen = render(&mut app, 120, 30);
+        assert!(
+            !screen.contains(&before),
+            "a retired secret reached the screen"
+        );
+        assert!(screen.contains("previous"), "{screen}");
+    }
+
     #[test]
     fn centered_popup_fits_inside_a_tiny_terminal() {
         // Popups must never be given a rect larger than the screen, or ratatui
