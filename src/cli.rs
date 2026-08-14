@@ -17,6 +17,7 @@ use crate::keygen::{
     Alphabet, Classes, GenSpec, Generated, IdKind, KeyKind, KeypairAlgorithm, PassphraseSpec,
     SecureRng, entropy, generate,
 };
+use crate::notify;
 use crate::prompt;
 use crate::search::SearchIndex;
 use crate::vault::{
@@ -237,8 +238,36 @@ pub enum Command {
         overwrite: bool,
     },
 
+    /// Manage the daily rotation reminder.
+    Notifier {
+        #[command(subcommand)]
+        action: NotifierCommand,
+    },
+
     /// Show where the vault lives and how it is protected.
     Where,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum NotifierCommand {
+    /// Check once a day and raise a toast when a key is overdue.
+    #[command(
+        long_about = "Register a daily check with Task Scheduler, and create the Start \
+                            Menu shortcut Windows needs before an unpackaged program is \
+                            allowed to show a notification at all.\n\nThe installer does both \
+                            already; this is for copies installed by Scoop, by cargo, or by \
+                            unpacking the zip."
+    )]
+    Enable,
+
+    /// Stop checking. Removes the scheduled task.
+    Disable,
+
+    /// Say whether the reminder is registered, and what is due right now.
+    Status,
+
+    /// Run the check now. Normally the scheduled task's job.
+    Check,
 }
 
 #[derive(Subcommand, Debug)]
@@ -580,6 +609,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Some(Command::Rm { query, yes }) => cmd_rm(&store, &query, yes),
         Some(Command::Export { out, yes }) => cmd_export(&store, &out, yes),
         Some(Command::Import { path, overwrite }) => cmd_import(&store, &path, overwrite),
+        Some(Command::Notifier { action }) => cmd_notifier(&store, action),
         Some(Command::Where) => cmd_where(&store),
         // The interactive interface is the default; `Cli::command` is only
         // `None` when no subcommand was given.
@@ -1352,6 +1382,75 @@ fn cmd_import(store: &VaultStore, path: &PathBuf, overwrite: bool) -> Result<()>
         println!("(name collisions were skipped; pass --overwrite to replace them)");
     }
     Ok(())
+}
+
+fn cmd_notifier(store: &VaultStore, action: NotifierCommand) -> Result<()> {
+    match action {
+        NotifierCommand::Enable => {
+            let made_shortcut = notify::enable().context("registering the reminder")?;
+            println!("a daily check is registered as `{}`", notify::TASK_NAME);
+            if made_shortcut {
+                println!(
+                    "created a Start Menu shortcut — Windows needs one before it will show \
+                     a notification from an unpackaged program"
+                );
+            }
+            println!("it runs at 10:00 and says nothing unless something is due");
+            Ok(())
+        }
+        NotifierCommand::Disable => {
+            notify::disable().context("removing the reminder")?;
+            println!("the daily check is gone (the Start Menu shortcut is left alone)");
+            Ok(())
+        }
+        NotifierCommand::Status => {
+            let enabled = notify::is_enabled();
+            println!(
+                "reminder:  {}",
+                if enabled {
+                    "registered"
+                } else {
+                    "not registered"
+                }
+            );
+            println!("task:      {}", notify::TASK_NAME);
+            println!("identity:  {}", notify::AUMID);
+            match notify::shortcut_path() {
+                Ok(path) if path.exists() => println!("shortcut:  {}", path.display()),
+                Ok(path) => println!(
+                    "shortcut:  missing ({}) — run `keys notifier enable`",
+                    path.display()
+                ),
+                Err(e) => println!("shortcut:  unknown ({e})"),
+            }
+
+            let vault = store.load().context("loading the vault")?;
+            let due = vault.due_for_rotation(unix_seconds());
+            if due.is_empty() {
+                println!("due now:   nothing");
+            } else {
+                println!("due now:   {}", due.len());
+                for item in &due {
+                    println!(
+                        "  {} — {} day(s) overdue",
+                        item.entry.name, item.overdue_days
+                    );
+                }
+            }
+            if !enabled {
+                println!("\nrun `keys notifier enable` to be told without asking");
+            }
+            Ok(())
+        }
+        NotifierCommand::Check => {
+            let count = notify::check(store).context("checking for overdue keys")?;
+            match count {
+                0 => println!("nothing is due for rotation"),
+                n => println!("notified about {n} overdue key(s)"),
+            }
+            Ok(())
+        }
+    }
 }
 
 fn cmd_where(store: &VaultStore) -> Result<()> {

@@ -16,6 +16,14 @@ categories = ["command-line-utilities", "cryptography"]
 name = "keys"
 path = "src/main.rs"
 
+# The rotation notifier, run by a scheduled task once a day. It exists as a
+# separate binary purely so it can be `windows_subsystem = "windows"`: `keys` is
+# a console program, and a console program woken by Task Scheduler flashes a
+# window on screen even when the task is marked hidden.
+[[bin]]
+name = "keys-notify"
+path = "src/bin/keys-notify.rs"
+
 [dependencies]
 age = "0.12.1"
 anyhow = "1.0.104"
@@ -37,7 +45,15 @@ thiserror = "2.0.20"
 time = { version = "0.3.55", features = ["formatting", "macros"] }
 ulid = "3.0.0"
 uuid = { version = "1.24.0", features = ["serde"] }
-windows = { version = "0.62.2", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }
+windows = { version = "0.62.2", features = [
+    # The vault seal.
+    "Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory",
+    # Rotation reminders: the toast itself, plus the Start Menu shortcut that
+    # gives an unpackaged app the identity Windows needs to display one.
+    "UI_Notifications", "Data_Xml_Dom",
+    "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
+    "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage",
+] }
 zeroize = "1.9.0"
 
 [dev-dependencies]

@@ -6,6 +6,7 @@
 //! - [`vault`] stores those secrets, sealed with Windows DPAPI.
 //! - [`search`] ranks entries by metadata — never by their contents.
 //! - [`prompt`] reads a secret the user supplies, without it touching argv.
+//! - [`notify`] raises a Windows toast when a key is overdue for rotation.
 //! - [`cli`] and [`tui`] are the two front ends, both driving the modules above.
 //!
 //! Nothing here logs, prints, or transmits secret material. Generated secrets
@@ -17,6 +18,7 @@
 pub mod cli;
 pub mod clip;
 pub mod keygen;
+pub mod notify;
 pub mod prompt;
 pub mod search;
 pub mod tui;
