@@ -842,7 +842,7 @@ impl App {
 
         lines.push(Line::from(""));
         lines.push(Line::styled(
-            "nothing is echoed — its length is not shown either",
+            "nothing is echoed, not even the length",
             Style::default().fg(DIM),
         ));
 

@@ -16,25 +16,16 @@ winget moderator.
 
 ## Before you start
 
-You need `gh` (installed, logged in as `ElJoshua08`), Rust with the MSVC target,
-and Inno Setup. Check and fill the gaps:
+You need `gh` (installed, logged in as `ElJoshua08`), a working Rust toolchain,
+and Inno Setup:
 
 ```powershell
 cd C:\Users\Joshua\code\keyforge
 
 gh auth status                                  # should say: Logged in ... ElJoshua08
-rustup target list --installed                  # x86_64-pc-windows-msvc must be listed
+rustup show active-toolchain
 Test-Path "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
 ```
-
-If the MSVC target is missing:
-
-```powershell
-rustup target add x86_64-pc-windows-msvc
-```
-
-That target is what releases are built with. You can develop against the GNU
-toolchain — the repo does — but you cannot reproduce a release build without it.
 
 If Inno Setup is missing:
 
@@ -47,6 +38,33 @@ you meet it:
 
 ```powershell
 winget install RussellBanks.Komac
+```
+
+### About the MSVC target
+
+Releases are built for `x86_64-pc-windows-msvc`, and **you cannot build that
+locally on this machine.** `rustup target add` is not enough — the MSVC target
+needs `link.exe`, which comes from Visual Studio Build Tools with the C++
+workload, and this machine has the GNU toolchain instead (the README explains
+why).
+
+That is fine and changes nothing about the release: CI builds the MSVC binary,
+which is the whole reason the release workflow exists. Locally you build with the
+default toolchain and point the installer at it with `KEYFORGE_BUILD`, which is
+what Phase 1.3 does.
+
+The local installer is for *testing the installer* — PATH handling, the
+ProductCode, the shortcut, uninstall behaviour. None of that depends on which
+toolchain compiled the exe inside it. **Do not distribute a locally built
+installer**; the published one comes from CI.
+
+If you would rather be able to reproduce a release build locally, this is the
+(large, optional, ~2–7 GB) way:
+
+```powershell
+winget install Microsoft.VisualStudio.2022.BuildTools --override `
+  "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+rustup target add x86_64-pc-windows-msvc
 ```
 
 ---
@@ -84,15 +102,22 @@ Remove-Item Env:\KEYFORGE_VAULT
 ### 1.3 The installer — the step everything downstream depends on
 
 The winget manifest hardcodes a `ProductCode` that only a real install can
-confirm. Build it:
+confirm. Build it — with the default toolchain, pointing the installer at that
+output:
 
 ```powershell
+cargo build --release
+
 $env:KEYFORGE_VERSION = '0.2.0'
-cargo build --release --target x86_64-pc-windows-msvc
+$env:KEYFORGE_BUILD   = "$PWD\target\release"
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" packaging\inno\keyforge.iss
 ```
 
 **Expect:** `dist\keyforge-0.2.0-setup.exe`.
+
+(If you did install the MSVC build tools, drop `KEYFORGE_BUILD` and use
+`cargo build --release --target x86_64-pc-windows-msvc` instead — the script
+defaults to that path.)
 
 Now install it. Run it normally the first time — you want to see the wizard the
 way a user will, and confirm the licence page renders as wrapped text rather than
