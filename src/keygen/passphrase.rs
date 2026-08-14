@@ -16,7 +16,8 @@ const WORDS: &[(u32, &str)] = eff_wordlist::large::LIST;
 /// insecure.
 pub const MAX_WORDS: usize = 64;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PassphraseSpec {
     pub words: usize,
     pub separator: String,

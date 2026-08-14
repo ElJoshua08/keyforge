@@ -21,7 +21,13 @@ const LOWER: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
 const UPPER: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const DIGITS: &[u8] = b"0123456789";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Serialized names are pinned to [`Alphabet::name`] — a stored [`GenSpec`] has
+/// to survive in a vault file, so these strings are a format, not a detail.
+/// `serde_names_match_the_display_names` fails the build's tests if they drift.
+///
+/// [`GenSpec`]: super::GenSpec
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Alphabet {
     /// `0-9a-f`
     Hex,
@@ -30,6 +36,7 @@ pub enum Alphabet {
     /// RFC 4648 base32, `A-Z2-7`
     Base32,
     /// RFC 4648 URL-safe base64, `A-Za-z0-9-_`
+    #[serde(rename = "base64url")]
     Base64Url,
     /// `A-Za-z0-9`
     Alnum,
@@ -113,7 +120,8 @@ impl std::str::FromStr for Alphabet {
 }
 
 /// The character classes a generated password can be required to contain.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Classes {
     pub lower: bool,
     pub upper: bool,

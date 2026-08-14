@@ -173,6 +173,35 @@ mod tests {
     }
 
     #[test]
+    fn retired_secrets_are_not_searchable() {
+        // The mirror of the test above, for the generation kept behind after a
+        // roll. A retained secret is still live somewhere until the user has
+        // finished cutting over, so it deserves the same treatment as the
+        // current one.
+        let mut rng = crate::keygen::SecureRng::new().unwrap();
+        let mut list = entries(&["some-key"]);
+        let retired = list[0].secret.expose().to_string();
+
+        let generated = generate(
+            &mut rng,
+            &GenSpec::Random {
+                len: 32,
+                alphabet: Alphabet::Base64Url,
+                exclude_ambiguous: false,
+                prefix: None,
+            },
+        )
+        .unwrap();
+        list[0].roll_to_generated(&generated, true).unwrap();
+
+        let mut index = SearchIndex::build(&list);
+        assert!(
+            index.search(&retired).is_empty(),
+            "a retired secret is reachable through search"
+        );
+    }
+
+    #[test]
     fn no_match_returns_nothing() {
         let list = entries(&["alpha", "beta"]);
         let mut index = SearchIndex::build(&list);

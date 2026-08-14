@@ -24,7 +24,10 @@ const NANOID_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu
 /// A TOTP shared secret is 160 bits, per RFC 4226's recommendation for HMAC-SHA1.
 const TOTP_SECRET_BYTES: usize = 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Serialized names are pinned to [`IdKind::name`]; see the note on
+/// [`Alphabet`](super::Alphabet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum IdKind {
     /// 122 random bits in the RFC 9562 v4 layout.
     UuidV4,
@@ -33,8 +36,10 @@ pub enum IdKind {
     /// 48-bit timestamp + 80 random bits, Crockford base32, sortable.
     Ulid,
     /// 21 characters from a 64-symbol URL-safe alphabet: 126 bits.
+    #[serde(rename = "nanoid")]
     NanoId,
     /// 160-bit base32 secret for an authenticator app.
+    #[serde(rename = "totp")]
     TotpSecret,
 }
 

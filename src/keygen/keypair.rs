@@ -19,13 +19,19 @@ use super::rng::SecureRng;
 /// `user@host`, which would leak the machine a key was made on.
 const COMMENT: &str = "keyforge";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Serialized names are pinned to [`KeypairAlgorithm::name`]; see the note on
+/// [`Alphabet`](super::Alphabet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum KeypairAlgorithm {
     /// Fast, small, and the sensible default for SSH.
     Ed25519,
     /// Only worth choosing for systems that still refuse Ed25519.
+    #[serde(rename = "rsa-2048")]
     Rsa2048,
+    #[serde(rename = "rsa-3072")]
     Rsa3072,
+    #[serde(rename = "rsa-4096")]
     Rsa4096,
     /// An `age` encryption identity (X25519 under the hood).
     Age,
