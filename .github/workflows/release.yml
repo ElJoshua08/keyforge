@@ -56,6 +56,39 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=$tag"         >> $env:GITHUB_OUTPUT
 
+      # Located before the build rather than after it: `lto = "fat"` takes
+      # several minutes, and finding out then that there is no compiler for the
+      # installer is a waste of all of them.
+      - name: Locate Inno Setup
+        id: inno
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+            # winget installs it per-user, which is where a local build finds it.
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) + @((Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source)
+
+          $iscc = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            # Preinstalled on the GitHub-hosted Windows runners. If the image
+            # ever drops it, uncomment the line below rather than skipping the
+            # installer — a release missing its setup.exe is worse than a red
+            # build. Pulling a compiler off Chocolatey mid-release is a
+            # deliberate exception to the first-party rule at the top of this
+            # file, which is why it is commented out rather than automatic.
+            #   choco install innosetup --version=6.4.3 -y --no-progress
+            throw "ISCC.exe not found. Inno Setup 6 is expected on windows-latest; see packaging/inno/README.md."
+          }
+
+          Write-Host "ISCC: $iscc"
+          # Prints the version banner, which is how a missing
+          # ArchitecturesAllowed=x64compatible (Inno 6.3+) shows up as a legible
+          # fact rather than a cryptic compile error later.
+          & $iscc 2>&1 | Select-Object -First 2
+          "iscc=$iscc" >> $env:GITHUB_OUTPUT
+
       - name: Select the MSVC toolchain
         run: |
           rustup update --no-self-update stable
@@ -74,34 +107,91 @@ jobs:
           }
           Write-Host "keys $reported"
 
+      # Staging only. Checksums are computed in their own step further down, once
+      # every asset exists — folding them in here would silently omit whatever
+      # is produced afterwards.
       - name: Package
         id: package
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.version }}"
           $stem = "keyforge-$version-${{ env.TARGET }}"
+          $build = ".\target\${{ env.TARGET }}\release"
           New-Item -ItemType Directory dist, staging | Out-Null
 
-          # The zip is what winget and Scoop consume. `keys.exe` sits at the
-          # archive root because the winget manifest's RelativeFilePath says so.
-          Copy-Item ".\target\${{ env.TARGET }}\release\keys.exe" "staging\keys.exe"
+          # The zip is Scoop's artifact. `keys.exe` sits at the archive root
+          # because Scoop shims whatever `bin` names, and a nested folder would
+          # break that.
+          Copy-Item "$build\keys.exe", "$build\keys-notify.exe" staging\
           Copy-Item LICENSE, README.md staging\
           Compress-Archive -Path staging\* -DestinationPath "dist\$stem.zip"
 
           # The bare exe as well, for anyone who just wants the binary.
-          Copy-Item "staging\keys.exe" "dist\keys.exe"
+          Copy-Item "$build\keys.exe" "dist\keys.exe"
 
+          "zip=$stem.zip" >> $env:GITHUB_OUTPUT
+
+      - name: Build the installer
+        id: installer
+        shell: pwsh
+        env:
+          KEYFORGE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $env:KEYFORGE_BUILD  = "$env:GITHUB_WORKSPACE\target\${{ env.TARGET }}\release"
+          $env:KEYFORGE_OUTDIR = "$env:GITHUB_WORKSPACE\dist"
+
+          # Inno renders a plain-text licence into a RichEdit control, and this
+          # repo is LF-only by .gitattributes, which can come out as a single
+          # unwrapped line. Staged in RUNNER_TEMP rather than dist\ so it does
+          # not become a release asset.
+          $license = "$env:RUNNER_TEMP\LICENSE.txt"
+          [IO.File]::WriteAllText($license, ((Get-Content LICENSE -Raw) -replace "(?<!`r)`n", "`r`n"))
+          $env:KEYFORGE_LICENSE = $license
+
+          & "${{ steps.inno.outputs.iscc }}" /Qp packaging\inno\keyforge.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC exited $LASTEXITCODE" }
+
+          $setup = "dist\keyforge-$env:KEYFORGE_VERSION-setup.exe"
+          if (-not (Test-Path $setup)) {
+            throw "expected $setup, but ISCC produced nothing by that name"
+          }
+
+          # The third version gate. The two above prove tag <-> Cargo.toml and
+          # tag <-> binary; neither can see the installer, which carries the
+          # version through a completely separate channel (an env var into the
+          # preprocessor) and whose filename everything downstream keys off.
+          # Reading the stamped resource rather than the filename is the point:
+          # a filename check would pass even if OutputBaseFilename were right
+          # and AppVersion were wrong. `-like` because Windows normalises
+          # 0.2.0 to 0.2.0.0 in a version resource.
+          $stamped = (Get-Item $setup).VersionInfo.ProductVersion
+          if ($stamped -notlike "$env:KEYFORGE_VERSION*") {
+            throw "the installer is stamped '$stamped', expected '$env:KEYFORGE_VERSION'"
+          }
+          Write-Host "built $setup (stamped $stamped)"
+          "setup=$(Split-Path $setup -Leaf)" >> $env:GITHUB_OUTPUT
+
+      - name: Checksums
+        id: sums
+        shell: pwsh
+        run: |
           # Two spaces between hash and name: the format `sha256sum -c` expects.
           $sums = Get-ChildItem dist -File |
             Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
           }
-          Set-Content -Path "dist\SHA256SUMS.txt" -Value $sums -Encoding utf8
-          Get-Content "dist\SHA256SUMS.txt"
 
-          $zipHash = (Get-FileHash "dist\$stem.zip" -Algorithm SHA256).Hash.ToLower()
-          "zip=$stem.zip"   >> $env:GITHUB_OUTPUT
-          "sha256=$zipHash" >> $env:GITHUB_OUTPUT
+          # LF and no BOM, deliberately. `sha256sum -c` runs on Linux, where a
+          # CRLF line makes it look for a file whose name ends in a carriage
+          # return; and Scoop's autoupdate parses this file with a regex that a
+          # BOM on the first line would break. Sorted alphabetically the first
+          # line is now the setup.exe, so a BOM would be invisible in Scoop
+          # testing and only bite the checksum path.
+          [IO.File]::WriteAllText(
+            "$PWD\dist\SHA256SUMS.txt",
+            (($sums -join "`n") + "`n"),
+            (New-Object System.Text.UTF8Encoding $false))
+          Get-Content dist\SHA256SUMS.txt
 
       # Release notes come from the CHANGELOG section for this version, so the
       # changelog is the single place a release is described.
@@ -119,8 +209,8 @@ jobs:
             "See the commit history for changes in $version."
           }
 
-          $sha = "${{ steps.package.outputs.sha256 }}"
-          $asset = "${{ steps.package.outputs.zip }}"
+          $setup = "${{ steps.installer.outputs.setup }}"
+          $sums = (Get-Content dist\SHA256SUMS.txt) -join "`n"
           $fence = [string][char]0x60 * 3   # ``` without fighting PowerShell's escape character
 
           $lines = @(
@@ -130,18 +220,38 @@ jobs:
             ''
             "${fence}powershell"
             'winget install ElJoshua08.KeyForge'
-            '# or'
+            '# or, for a portable install'
             'scoop bucket add joshua https://github.com/ElJoshua08/scoop-bucket'
             'scoop install keyforge'
             $fence
             ''
+            "Or download **$setup** below and run it. It installs to your user profile,"
+            'needs no administrator rights, and can put `keys` on your PATH.'
+            ''
+            'Open a **new** terminal afterwards — one that was already running keeps the'
+            'PATH it started with.'
+            ''
+            '## About the SmartScreen warning'
+            ''
+            'These files are not code-signed, so Windows shows a blue **"Windows protected'
+            'your PC"** box the first time you run the installer. Click **More info**, then'
+            '**Run anyway**.'
+            ''
+            'That warning means Windows has not seen this file often enough to vouch for it —'
+            'not that anything is wrong with it. A signing certificate would mean keeping a'
+            'signing key reachable from CI, and for a tool whose job is holding secrets that'
+            'is the worse trade: a compromised runner could then sign anything. Instead every'
+            'file here is built by a public workflow from a public tagged commit, and you can'
+            'check what you downloaded against the hashes below.'
+            ''
             '## Verify'
             ''
-            'The binary is unsigned. Check it against this SHA-256 before running it:'
-            ''
             "${fence}powershell"
-            "(Get-FileHash .\$asset -Algorithm SHA256).Hash.ToLower()"
-            "# $sha"
+            "(Get-FileHash .\$setup -Algorithm SHA256).Hash.ToLower()"
+            $fence
+            ''
+            $fence
+            $sums
             $fence
           )
           Set-Content -Path release-notes.md -Value ($lines -join "`n") -Encoding utf8
@@ -151,6 +261,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Globbing dist\ is what makes a new asset ship by merely existing.
+          # Do not replace this with an explicit list.
           $assets = Get-ChildItem dist | ForEach-Object { $_.FullName }
           gh release create "${{ steps.version.outputs.tag }}" @assets `
             --title "keyforge ${{ steps.version.outputs.version }}" `

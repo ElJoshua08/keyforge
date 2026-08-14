@@ -1,23 +1,39 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 
 PackageIdentifier: ElJoshua08.KeyForge
-PackageVersion: 0.1.0
+PackageVersion: 0.2.0
 
-# A zip wrapping a portable exe, rather than a bare portable exe, for one
-# concrete reason: `PortableCommandAlias` is only valid inside
-# `NestedInstallerFiles`. A bare portable takes its command name from the asset
-# filename, which would make the command
-# `keyforge-0.1.0-x86_64-pc-windows-msvc`. The archive lets the asset keep a
-# descriptive name while the command stays `keys`.
+# An Inno Setup installer, not the portable zip. It gives a real wizard, an
+# opt-in PATH entry, a normal Add/Remove Programs entry, and — the part that is
+# not cosmetic — a Start Menu shortcut carrying the AppUserModelID that Windows
+# requires before an unpackaged program may raise a notification at all.
 #
-# Either way nothing is "installed": winget unpacks under
-# %LOCALAPPDATA%\Microsoft\WinGet\Packages\ and symlinks into its Links
-# directory, which is already on PATH.
-InstallerType: zip
-NestedInstallerType: portable
-NestedInstallerFiles:
-  - RelativeFilePath: keys.exe
-    PortableCommandAlias: keys
+# Scoop keeps the zip. Its model is unpack-and-shim, and handing it an installer
+# would fight the tool.
+InstallerType: inno
+
+# Must agree with PrivilegesRequired=lowest in packaging/inno/keyforge.iss.
+# Omitting it makes winget infer the scope from the registry hive, which works
+# but turns `--scope machine` into confusing behaviour instead of a clear error.
+Scope: user
+
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+
+# Inno upgrades in place from the matching AppId, keeping the previous install
+# directory and the previous task selections — so a user who chose "add to PATH"
+# is not asked again. `uninstallPrevious` would run the old uninstaller, which
+# would strip the PATH entry and de-register the Start Menu shortcut only to
+# recreate them moments later.
+UpgradeBehavior: install
+
+# Deliberately no InstallerSwitches. winget has a built-in switch table per
+# installer type; for `inno` it already passes
+# /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-. Restating them by hand is a net
+# negative — dropping /SUPPRESSMSGBOXES (the one people drop) would silently put
+# a modal back into a silent install.
 
 MinimumOSVersion: 10.0.17763.0
 Commands:
@@ -25,8 +41,37 @@ Commands:
 
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/ElJoshua08/keyforge/releases/download/v0.1.0/keyforge-0.1.0-x86_64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/ElJoshua08/keyforge/releases/download/v0.2.0/keyforge-0.2.0-setup.exe
+    # An intentional placeholder. Komac and winget-releaser compute the real
+    # hash from the published asset; a stale real hash committed here would be
+    # worse than an obviously fake one.
     InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+
+    # Inno's Add/Remove Programs key is the AppId with `_is1` appended. This
+    # exact string was read back from a real install, not derived:
+    #
+    #   Get-ChildItem HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall |
+    #     Where-Object { $_.GetValue('DisplayName') -like '*keyforge*' } |
+    #     Select-Object PSChildName
+    #
+    # Three ways this goes wrong: dropping `_is1`, dropping the braces, and
+    # leaving it unquoted — YAML reads a leading `{` as the start of a flow
+    # mapping. There is no UpgradeCode; that is MSI-only.
+    #
+    # It carries no version, which is what makes winget-releaser's automated
+    # updates safe: the action copies the previous manifest and swaps only the
+    # version, URL, hash, and release date.
+    ProductCode: '{ABC0E6B6-6933-4B98-BC47-065A34D87D1B}_is1'
+
+    AppsAndFeaturesEntries:
+      # `keyforge` rather than `keyforge 0.2.0` only because the installer sets
+      # UninstallDisplayName; without it Inno writes AppVerName here and this
+      # would need editing every release.
+      - DisplayName: keyforge
+        DisplayVersion: 0.2.0
+        Publisher: Joshua
+        ProductCode: '{ABC0E6B6-6933-4B98-BC47-065A34D87D1B}_is1'
+        InstallerType: inno
 
 ManifestType: installer
 ManifestVersion: 1.6.0

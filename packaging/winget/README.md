@@ -13,40 +13,106 @@ description, tags, installer shape — not as the artifact.
 
 ## The shape, and why
 
-`InstallerType: zip` wrapping `NestedInstallerType: portable`.
+`InstallerType: inno` — the `keyforge-<version>-setup.exe` built by
+`packaging/inno/keyforge.iss`.
 
-The obvious alternative is a bare portable exe, and it was the first attempt.
-`winget validate` rejected it: `PortableCommandAlias` is only valid inside
-`NestedInstallerFiles`, so a bare portable takes its command name from the asset
-filename and users would be typing `keyforge-0.1.0-x86_64-pc-windows-msvc`. The
-archive keeps a descriptive asset name and an explicit `keys` alias.
+Through 0.1.0 this was a zip wrapping a portable exe, which winget unpacked and
+symlinked without installing anything in the Windows sense. That was never
+published, and 0.2.0 supersedes it. A real installer buys four things a portable
+unpack cannot:
 
-Nothing is installed in the Windows sense. winget unpacks the archive under
-`%LOCALAPPDATA%\Microsoft\WinGet\Packages\` and symlinks `keys.exe` into its Links
-directory, which is already on PATH. `winget uninstall ElJoshua08.KeyForge` removes
-it. (If Developer Mode is off and the symlink cannot be created, winget falls back
-to putting the package directory on PATH — `keys` still works in a new shell.)
+- a wizard, a licence page, and an explicit opt-in before anything touches PATH;
+- a normal Add/Remove Programs entry, so uninstalling is where people look for it;
+- an uninstaller that can *ask* before deleting the vault — the portable path has
+  nowhere to put that question;
+- a Start Menu shortcut carrying an `AppUserModelID`. This one is not cosmetic:
+  Windows will not display a notification from an unpackaged program without one,
+  so rotation reminders would silently never fire.
+
+The portable zip has not gone away — it is still a release asset, and it is what
+Scoop installs, whose unpack-and-shim model suits it much better than an
+installer would.
+
+Per-user, no elevation: `PrivilegesRequired=lowest` puts it in
+`%LOCALAPPDATA%\Programs\keyforge`. The reasoning is in
+[`packaging/inno/README.md`](../inno/README.md), and `Scope: user` in the
+manifest has to keep agreeing with it.
+
+## The ProductCode
+
+The single riskiest string here. Inno's Add/Remove Programs key is the `AppId`
+with `_is1` appended:
+
+```
+{ABC0E6B6-6933-4B98-BC47-065A34D87D1B}_is1
+```
+
+Do not derive it — install locally and read it back:
+
+```powershell
+Get-ChildItem HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall |
+  Where-Object { $_.GetValue('DisplayName') -like '*keyforge*' } |
+  Select-Object @{n='ProductCode';e={$_.PSChildName}},
+                @{n='DisplayName';e={$_.GetValue('DisplayName')}},
+                @{n='DisplayVersion';e={$_.GetValue('DisplayVersion')}}
+```
+
+`PSChildName` *is* the ProductCode, verbatim. Three ways it goes wrong: dropping
+`_is1`, dropping the braces, and leaving it unquoted — YAML reads a leading `{`
+as the start of a flow mapping. There is no `UpgradeCode`; that is MSI-only.
+
+It carries no version, which is what lets winget-releaser update this package
+automatically: the action copies the previous manifest and swaps only the
+version, URL, hash, and release date.
 
 ## Validating a change
 
+`winget validate --manifest` parses *every* file in the directory it is given, so
+pointing it here makes it try to read this README as YAML and fail on the first
+line that starts with a backtick. Validate a copy of just the manifests:
+
 ```powershell
-winget validate --manifest packaging\winget
+$tmp = New-Item -ItemType Directory -Force "$env:TEMP\keyforge-winget"
+Copy-Item packaging\winget\*.yaml $tmp -Force
+winget validate --manifest $tmp
 ```
 
 ## First submission — manual, once
 
 The GitHub Action (`.github/workflows/winget.yml`) only publishes *updates*. Version
-one has to be submitted by hand, after `v0.1.0` is released and its assets are
-public:
+one has to be submitted by hand, after `v0.2.0` is released and its assets are
+public.
+
+**Do not let Komac open the PR unattended.** It detects `InstallerType: inno`
+from the binary, but it does not execute the installer, so it cannot know the
+`ProductCode` — and without that, winget cannot correlate an installed copy with
+an available upgrade. Generate, edit, then submit:
 
 ```powershell
 winget install RussellBanks.Komac
-komac new https://github.com/ElJoshua08/keyforge/releases/download/v0.1.0/keyforge-0.1.0-x86_64-pc-windows-msvc.zip
+komac new https://github.com/ElJoshua08/keyforge/releases/download/v0.2.0/keyforge-0.2.0-setup.exe `
+  --dry-run --output .\winget-out
 ```
 
-Komac downloads the asset, computes the hash, prompts for the metadata, and opens
-the pull request. Answer with the values in these files so the published manifest
-and this copy agree. Expect a human moderator and a few days.
+Then edit `.\winget-out\...installer.yaml` to add `ProductCode`, `Scope`,
+`UpgradeBehavior`, `InstallModes`, and `AppsAndFeaturesEntries`, matching the
+files here. Finally:
+
+```powershell
+komac submit .\winget-out
+```
+
+Expect a human moderator and a few days. When the PR merges, turn the automation
+on:
+
+```powershell
+gh variable set WINGET_PUBLISHED --body true --repo ElJoshua08/keyforge
+```
+
+Komac generates against whatever `ManifestVersion` winget-pkgs currently
+requires, which is ahead of the 1.6.0 pinned here. Re-sync these files to
+whatever it actually emitted, or this copy documents choices in a schema version
+nobody is publishing.
 
 ## Arming the automation
 
@@ -59,11 +125,13 @@ Three one-time steps, all of which need your account:
 3. Add it as the repository secret `WINGET_TOKEN`:
    `gh secret set WINGET_TOKEN --repo ElJoshua08/keyforge`
 
-After that, every published release opens its own winget-pkgs PR.
+After that, and once `WINGET_PUBLISHED` is set, every published release opens its
+own winget-pkgs PR.
 
 ## Keeping this copy honest
 
 On a version bump, update `PackageVersion` in all three files, the `InstallerUrl`,
-and `ReleaseNotesUrl`. Leave `InstallerSha256` as the zero placeholder — the real
-hash is computed by Komac at submission time, and a stale hash checked into git is
-worse than an obviously fake one.
+`AppsAndFeaturesEntries.DisplayVersion`, and `ReleaseNotesUrl`. Leave
+`InstallerSha256` as the zero placeholder — the real hash is computed at
+submission time, and a stale hash checked into git is worse than an obviously
+fake one. `ProductCode` never changes.
