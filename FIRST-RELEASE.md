@@ -21,12 +21,21 @@ carry on. **Delete this file once v0.2.0 is out.**
 | 2.3 | Create the Scoop bucket repo | **done** |
 | 3 | Merge and tag | **done** — PR #1 merged, `v0.2.0` tagged |
 | 4 | Check the release | **done** — four assets, setup.exe hash verified |
-| 5 | Submit to winget | **you** — needs the token from 2.2 |
+| 5 | Submit to winget | **you** — the branch is staged; one click opens the PR |
 | 6 | Publish the Scoop bucket | **done** — live, hash verified against the published zip |
 | 7 | Turn on the automation | **you** — after the winget PR merges |
 
-So: **create the token, submit to winget, then flip the variable.** Everything
+So: **open the winget PR, create the token, then flip the variable.** Everything
 else is finished.
+
+The manifests for 0.2.0 are already committed to
+[`ElJoshua08/winget-pkgs@ElJoshua08.KeyForge-0.2.0`](https://github.com/ElJoshua08/winget-pkgs/tree/ElJoshua08.KeyForge-0.2.0/manifests/e/ElJoshua08/KeyForge/0.2.0),
+validated, with the real installer hash. Opening the pull request is a click:
+
+**<https://github.com/microsoft/winget-pkgs/compare/master...ElJoshua08:winget-pkgs:ElJoshua08.KeyForge-0.2.0?expand=1>**
+
+The token (2.2) is *not* needed for that — it is only needed by the GitHub Action
+that submits *later* versions automatically.
 
 ---
 

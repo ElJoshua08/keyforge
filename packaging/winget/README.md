@@ -79,14 +79,32 @@ winget validate --manifest $tmp
 
 ## First submission — manual, once
 
-The GitHub Action (`.github/workflows/winget.yml`) only publishes *updates*. Version
-one has to be submitted by hand, after `v0.2.0` is released and its assets are
-public.
+The automation publishes *updates* only, so version one is submitted by hand.
+There are two ways to do it, and the manual one is not much harder.
 
-**Do not let Komac open the PR unattended.** It detects `InstallerType: inno`
-from the binary, but it does not execute the installer, so it cannot know the
-`ProductCode` — and without that, winget cannot correlate an installed copy with
-an available upgrade. Generate, edit, then submit:
+### By hand, with `gh` — no extra tooling
+
+The three files in this directory are the submission, give or take the real
+hash. Copy them into a branch on your `winget-pkgs` fork under
+`manifests/e/ElJoshua08/KeyForge/<version>/`, replace the placeholder
+`InstallerSha256` with the value from the release's `SHA256SUMS.txt` (uppercase,
+by convention), and open a PR against `microsoft/winget-pkgs`.
+
+winget-pkgs is several GB, so do it through the git data API rather than cloning
+— `gh api repos/<you>/winget-pkgs/git/blobs`, then `/git/trees`, `/git/commits`,
+`/git/refs`. Branch names conventionally read `ElJoshua08.KeyForge-<version>`
+and the commit message `New version: ElJoshua08.KeyForge version <version>`.
+
+Validate before pushing. Note `winget validate` reads *every* file in the
+directory it is given, so point it at a copy containing only the manifests:
+
+```powershell
+$tmp = New-Item -ItemType Directory -Force "$env:TEMP\keyforge-winget"
+Copy-Item packaging\winget\*.yaml $tmp -Force
+winget validate --manifest $tmp
+```
+
+### With Komac
 
 ```powershell
 winget install RussellBanks.Komac
@@ -94,13 +112,14 @@ komac new https://github.com/ElJoshua08/keyforge/releases/download/v0.2.0/keyfor
   --dry-run --output .\winget-out
 ```
 
-Then edit `.\winget-out\...installer.yaml` to add `ProductCode`, `Scope`,
-`UpgradeBehavior`, `InstallModes`, and `AppsAndFeaturesEntries`, matching the
-files here. Finally:
+**Do not let it open the PR unattended.** Komac detects `InstallerType: inno`
+from the binary, but it does not execute the installer, so it cannot know the
+`ProductCode` — and without that, winget cannot correlate an installed copy with
+an available upgrade. Edit `.\winget-out\...installer.yaml` to add `ProductCode`,
+`Scope`, `UpgradeBehavior`, `InstallModes`, and `AppsAndFeaturesEntries` to match
+the files here, then `komac submit .\winget-out`.
 
-```powershell
-komac submit .\winget-out
-```
+### Either way
 
 Expect a human moderator and a few days. When the PR merges, turn the automation
 on:
@@ -109,10 +128,11 @@ on:
 gh variable set WINGET_PUBLISHED --body true --repo ElJoshua08/keyforge
 ```
 
-Komac generates against whatever `ManifestVersion` winget-pkgs currently
-requires, which is ahead of the 1.6.0 pinned here. Re-sync these files to
-whatever it actually emitted, or this copy documents choices in a schema version
-nobody is publishing.
+These files track the schema winget-pkgs actually accepts — **1.12.0** as of
+0.2.0, not the 1.6.0 they were originally written against. If a submission is
+rejected for a schema reason, look at a recently-updated package for the current
+shape; `microsoft/winget-pkgs` → `manifests/r/RussellBanks/Komac` is a useful
+reference because Komac is itself an Inno installer.
 
 ## Arming the automation
 
