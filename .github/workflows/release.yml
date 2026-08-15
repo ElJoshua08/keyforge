@@ -32,6 +32,9 @@ jobs:
     name: build and publish
     runs-on: windows-latest
 
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -265,3 +268,39 @@ jobs:
             --title "keyforge ${{ steps.version.outputs.version }}" `
             --notes-file release-notes.md `
             --verify-tag
+
+  # A job here rather than a separate workflow listening for a `release` event.
+  #
+  # That is not a style preference: GitHub deliberately does not start new
+  # workflow runs from events raised using GITHUB_TOKEN, and the release above is
+  # created with `github.token`. A workflow triggered `on: release` therefore
+  # never runs at all — no skipped run, no failed run, nothing to notice. This
+  # was verified the hard way on v0.2.0.
+  #
+  # Making it a dependent job also means the tag is simply available, instead of
+  # being dug back out of a triggering event.
+  winget:
+    name: winget-pkgs pull request
+    needs: release
+    runs-on: ubuntu-latest
+
+    # winget-releaser publishes *updates* only. Until the first version has been
+    # submitted by hand and merged into winget-pkgs there is nothing to update,
+    # so skip cleanly rather than fail confusingly. Once that PR merges:
+    #
+    #   gh variable set WINGET_PUBLISHED --body true --repo ElJoshua08/keyforge
+    if: vars.WINGET_PUBLISHED == 'true'
+
+    steps:
+      - uses: vedantmgoyal9/winget-releaser@4ffc7888bffd451b357355dc214d43bb9f23917e # v2
+        with:
+          identifier: ElJoshua08.KeyForge
+          # The setup.exe is the installer; the zip is Scoop's, and the bare
+          # keys.exe and SHA256SUMS.txt are neither. A plain '\.exe$' would be a
+          # bug — it would match keys.exe too and emit two Installers entries for
+          # one architecture.
+          installers-regex: '-setup\.exe$'
+          release-tag: ${{ needs.release.outputs.tag }}
+          # Classic PAT with `public_repo` scope. Fine-grained tokens are not
+          # supported by this action.
+          token: ${{ secrets.WINGET_TOKEN }}

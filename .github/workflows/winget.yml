@@ -1,25 +1,29 @@
-# Submit a new version to the winget community repository.
+# Submit a version to the winget community repository, by hand.
 #
-# This is INERT until three one-time prerequisites are done by hand — see
-# packaging/winget/README.md. In particular the very first version of a package
-# must be submitted manually; this action only publishes *updates* to a package
-# that already exists in winget-pkgs.
+# The automatic path is a job inside `release.yml`, not this file. It has to be:
+# GitHub does not start new workflow runs from events raised using GITHUB_TOKEN,
+# and the release is created with `github.token` — so a workflow triggered
+# `on: release` never runs at all. Not skipped, not failed; simply absent, which
+# is the worst way for automation to be broken.
 #
-# Until then the WINGET_PUBLISHED gate below keeps it skipped, because the
-# failure it would otherwise produce is *not* the obvious one: with the token in
-# place it gets far enough to complain about not finding the previous version's
-# manifest, which reads like a real bug rather than "there is nothing to update
-# yet".
+# This file is the manual escape hatch: re-submitting a version whose automatic
+# run failed, or submitting one released before the automation was armed.
+#
+#     gh workflow run winget.yml -f tag=v0.2.0
+#
+# It needs the same one-time setup as the automatic path — see
+# packaging/winget/README.md — and it can only publish *updates* to a package
+# that already exists in winget-pkgs. The very first submission is done from a
+# workstation with Komac, because Komac cannot infer the installer's ProductCode
+# without being told.
 
 name: winget
 
 on:
-  release:
-    types: [released]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to submit (e.g. v0.1.0)"
+        description: "Release tag to submit (e.g. v0.2.0)"
         required: true
 
 jobs:
@@ -27,23 +31,16 @@ jobs:
     name: winget-pkgs pull request
     runs-on: ubuntu-latest
 
-    # This action publishes *updates* only. Until v0.2.0 has been submitted by
-    # hand and merged into winget-pkgs there is nothing to update, so skip
-    # cleanly rather than fail confusingly. Once that PR merges:
-    #
-    #   gh variable set WINGET_PUBLISHED --body true --repo ElJoshua08/keyforge
-    if: vars.WINGET_PUBLISHED == 'true' || github.event_name == 'workflow_dispatch'
-
     steps:
       - uses: vedantmgoyal9/winget-releaser@4ffc7888bffd451b357355dc214d43bb9f23917e # v2
         with:
           identifier: ElJoshua08.KeyForge
           # The setup.exe is the installer; the zip is Scoop's, and the bare
           # keys.exe and SHA256SUMS.txt are neither. A plain '\.exe$' would be a
-          # bug — it would match keys.exe too and emit two Installers entries
-          # for one architecture.
+          # bug — it would match keys.exe too and emit two Installers entries for
+          # one architecture.
           installers-regex: '-setup\.exe$'
-          release-tag: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+          release-tag: ${{ github.event.inputs.tag }}
           # Classic PAT with `public_repo` scope. Fine-grained tokens are not
           # supported by this action.
           token: ${{ secrets.WINGET_TOKEN }}

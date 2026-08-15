@@ -9,7 +9,28 @@ reference assets that have not been published.
 Work top to bottom. Every step says what you should see, so you know whether to
 carry on. **Delete this file once v0.2.0 is out.**
 
-Estimated time: about 40 minutes of your attention, then a few days waiting on a
+---
+
+## Status
+
+| Phase | | |
+|---|---|---|
+| 1 | Local checks | **done** — 210 tests, installer built and verified against a real install |
+| 2.1 | Fork `winget-pkgs` | **done** — `ElJoshua08/winget-pkgs` |
+| 2.2 | Create the token | **you** — browser only, `gh` cannot mint classic tokens |
+| 2.3 | Create the Scoop bucket repo | **done** |
+| 3 | Merge and tag | **done** — PR #1 merged, `v0.2.0` tagged |
+| 4 | Check the release | **done** — four assets, setup.exe hash verified |
+| 5 | Submit to winget | **you** — needs the token from 2.2 |
+| 6 | Publish the Scoop bucket | **done** — live, hash verified against the published zip |
+| 7 | Turn on the automation | **you** — after the winget PR merges |
+
+So: **create the token, submit to winget, then flip the variable.** Everything
+else is finished.
+
+---
+
+Estimated time for what remains: about 15 minutes, then a few days waiting on a
 winget moderator.
 
 ---
@@ -298,8 +319,16 @@ git push origin v0.2.0
 gh run watch
 ```
 
-Takes roughly 6–10 minutes; `lto = "fat"` is most of it. The `winget` workflow
-will be **skipped** — that is correct and deliberate, see Phase 5.
+Takes roughly 6–10 minutes; `lto = "fat"` is most of it. The `winget` job inside
+the release workflow will be **skipped** — that is correct and deliberate, see
+Phase 5.
+
+> The winget step is a *job of the release workflow*, not a workflow listening
+> for a `release` event. It has to be: GitHub does not start new workflow runs
+> from events raised using `GITHUB_TOKEN`, and the release is created with
+> `github.token`. An `on: release` workflow therefore never runs at all — not
+> skipped, not failed, simply absent. That was found the hard way on v0.2.0,
+> whose release fired no winget run whatsoever.
 
 If it fails, nothing has been published. Fix the problem, then:
 
