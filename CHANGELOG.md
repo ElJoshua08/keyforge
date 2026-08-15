@@ -8,6 +8,19 @@ version is 0, breaking changes may land in a minor bump.
 
 ## [Unreleased]
 
+### Changed
+
+- `keys where` now reports which binary is answering, and its version. `keys` can
+  be installed more than once — an installer copy, a Scoop shim and a
+  `cargo install` build can all sit on PATH together, and whichever comes first
+  silently wins. That presents as `keys --version` reporting a version you are
+  certain you upgraded past, with nothing to point at.
+
+### Fixed
+
+- `cargo run` worked again. Adding the `keys-notify` binary in 0.2.0 made it
+  ambiguous; `default-run` picks the one people actually mean.
+
 ## [0.2.0]
 
 First release. (0.1.0 was prepared but never tagged; its contents are folded in

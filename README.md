@@ -75,6 +75,16 @@ Studio C++ build tools and the Windows SDK, that is the whole story:
 cargo build --release      # -> target\release\keys.exe
 ```
 
+If you also `cargo install --path .`, be aware that `~/.cargo/bin` usually sits
+near the front of PATH — so a copy installed that way shadows one installed by
+winget or Scoop, and `keys --version` keeps reporting the older build however
+many times you upgrade. `keys where` prints which binary is answering; to remove
+the source-installed one:
+
+```powershell
+cargo uninstall keyforge
+```
+
 Without them, build for the GNU target instead — but `getrandom` and the `windows`
 crate use raw-dylib imports, and rustup's bundled `dlltool` ships without a
 companion `as`, so you need real mingw-w64 binutils on PATH as well:

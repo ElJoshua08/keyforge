@@ -1454,6 +1454,16 @@ fn cmd_notifier(store: &VaultStore, action: NotifierCommand) -> Result<()> {
 }
 
 fn cmd_where(store: &VaultStore) -> Result<()> {
+    // Which binary is answering, not just where the vault is. `keys` can be
+    // installed more than once — an installer copy, a Scoop shim, and a
+    // `cargo install` build can all sit on PATH at the same time, and whichever
+    // comes first silently wins. That shows up as `keys --version` reporting a
+    // version you are sure you upgraded past, with nothing to point at.
+    match std::env::current_exe() {
+        Ok(path) => println!("binary:    {}", path.display()),
+        Err(e) => println!("binary:    unknown ({e})"),
+    }
+    println!("version:   {}", env!("CARGO_PKG_VERSION"));
     println!("vault:     {}", store.path().display());
     println!("backup:    {}", store.backup_path().display());
     println!("protected: {}", store.sealer_description());

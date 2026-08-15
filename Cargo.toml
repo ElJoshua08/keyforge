@@ -10,6 +10,8 @@ homepage = "https://github.com/ElJoshua08/keyforge"
 readme = "README.md"
 keywords = ["password", "secrets", "generator", "tui", "windows"]
 categories = ["command-line-utilities", "cryptography"]
+# There are two binaries; `cargo run` should mean the one people actually use.
+default-run = "keys"
 
 # The crate is `keyforge`; the thing you type is `keys`.
 [[bin]]
